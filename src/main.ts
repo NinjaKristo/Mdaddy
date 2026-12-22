@@ -1,14 +1,14 @@
-import { register, initShortcuts, keyFor, allCommands, getCommand, type Command } from "./commands";
+import { register, initShortcuts, keyFor, allCommands, getCommand, runCommand, onKeysChanged, type Command } from "./commands";
 import { initTooltips, setVditorCommandMap } from "./tooltip";
-import { initSettings, openSettingsDialog, showShortcutScreen, toolbarSize, pageMargin, headingDragSpeed, imageDirSetting, loadSendTargets, loadFavorites, DEFAULT_SIDEBAR_WIDTH } from "./settings";
+import { initSettings, openSettingsDialog, showShortcutScreen, toolbarSize, pageMargin, headingDragSpeed, undoSteps, imageDirSetting, loadSendTargets, loadFavorites, DEFAULT_SIDEBAR_WIDTH } from "./settings";
 import { initAi, toggleAiPanel, aiSend, buildSystemPrompt } from "./ai";
 import { initSend, toggleSendMenu, sendById } from "./send";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog, confirm, ask } from "@tauri-apps/plugin-dialog";
-import { openPath } from "@tauri-apps/plugin-opener";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { getCurrentWindow, PhysicalPosition } from "@tauri-apps/api/window";
 import { APP_ASSETS } from "./assets";
 // Drag-drop uses HTML5 (dragDropEnabled:false), no longer Tauri's native getCurrentWebview listener
 import Vditor from "vditor";
@@ -36,6 +36,12 @@ window.addEventListener("keydown", (e) => {
   // letting it through silently falls into Chromium's native undo fighting the custom stack (AHK measured: leftover composing blocked ^z)
   if (e.isComposing && !(isZY && (e.ctrlKey || e.metaKey))) return;
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  // view-mode undo: Ctrl+Z right after a mode switch (nothing typed since) goes back to the previous mode, Ctrl+Y / Ctrl+Shift+Z redoes it
+  if (isZY && !e.isComposing && !(e.target as Element | null)?.closest?.("input, textarea, select, #settings-modal, .tab-rename")) {
+    const redo = e.key === "y" || e.key === "Y" || e.shiftKey;
+    if (tryModeUndo(redo)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+    clearModeSteps(); // a text undo/redo happens instead: the mode step is no longer the latest action
+  }
   const inEditor = !!(e.target as Element | null)?.closest?.(".vditor");
   // Review m1 (v0.4.11b): do not steal keys inside the tab rename input — stopPropagation on the target cannot stop the window capture
   // layer; Ctrl+S opening the native dialog / Ctrl+K stealing focus would blur the input = a half-typed name gets submitted
@@ -418,8 +424,10 @@ function initTextColors(): void {
     else openFind(false);
   });
   document.getElementById("btn-reader-toggle")?.addEventListener("click", () => toggleReaderMode());
+  document.getElementById("reader-exit-dot")?.addEventListener("click", () => { exitViewMode(); });
   const editor = document.getElementById("editor");
   if (editor) new MutationObserver(updateReaderModeIcon).observe(editor, { attributes: true, attributeFilter: ["class"], subtree: true });
+  window.addEventListener("resize", updateReaderModeIcon);
   updateReaderModeIcon();
   const wrap = document.getElementById("text-color-wrap");
   const trigger = document.getElementById("text-color-button");
@@ -474,6 +482,7 @@ interface Doc {
   undoStack: string[]; // v0.3.21 custom undo snapshot stack (per doc; Vditor's internal stack granularity is broken: one undo wipes all input)
   redoStack: string[];
   base: string; // on-disk content (used to decide dirty after undo)
+  baseNorm?: string; // the editor's normalised serialisation of base (Vditor rewrites e.g. '-' bullets / setext headings), so getting back to the saved text by any route reads as clean
   large: boolean; // v0.3.25 large document (>262144 characters): uses the deferred value channel (getValue on 570k characters = 465ms,
   // a synchronous read per key = ~1s block per key, measured with a headless benchmark; one flush after 400ms idle, undo granularity coarsens to per input burst)
   lazy: boolean; // v0.3.26 lazy session restore placeholder: not read from disk (content=""), open_file only on activation (#9 lazily restored tabs)
@@ -498,6 +507,48 @@ function newDocId() {
 }
 function activeDoc(): Doc | null {
   return docs.find((d) => d.id === activeId) || null;
+}
+// Which document the editor DOM really holds right now. activeId = the tab the user selected; shownDocId = what is on screen.
+// They differ while a lazy tab reads from disk, a large document waits for its deferred load, or Vditor is being rebuilt.
+// Every editor -> doc read goes through readEditorFor(), so one file's text can never be written into another tab
+// (or, through save/autosave, into another file on disk). null = the editor holds no document (blank / loading / empty state).
+let shownDocId: string | null = null;
+/** The editor's value for `doc`, or null when the editor does not hold that document (never read another file's text). */
+function readEditorFor(doc: Doc | null): string | null {
+  if (!doc || !vditor || shownDocId !== doc.id || doc.lazy || doc.loading || switchApplyPending) return null;
+  const v = mdValue();
+  // getValue empty-read guard: only accept "" when the editing surface really is empty (the user cleared the document);
+  // a spurious "" during a re-render must not wipe the document
+  if (v === "" && doc.content !== "" && !editorSurfaceEmpty()) return null;
+  return v;
+}
+/** Dirty = the text differs from what is on disk. Compared, not assumed: undoing (or retyping) back to the saved text clears the red tab mark. */
+/** Keep only the newest N undo levels (Settings > Appearance > Editing, default 5). */
+function trimUndo(doc: Doc): void {
+  const max = undoSteps();
+  if (doc.undoStack.length > max) doc.undoStack.splice(0, doc.undoStack.length - max);
+}
+function differsFromDisk(doc: Doc, v: string): boolean {
+  return v !== doc.base && v !== doc.baseNorm;
+}
+/** Record the saved baseline after a save/autosave: what was written is what is on disk. */
+function markSaved(doc: Doc): void {
+  doc.dirty = false;
+  doc.base = doc.content;
+  doc.baseNorm = doc.content;
+}
+function editorSurfaceEmpty(): boolean {
+  const el = document.querySelector(`#editor .vditor-${currentMode} pre.vditor-reset, #editor .vditor-${currentMode} .vditor-sv`) as HTMLElement | null;
+  if (!el) return false;
+  return (el.textContent || "").trim() === "" && !el.querySelector("img,table,hr,video,iframe");
+}
+/** Cover the editor while the selected tab's content is not in it yet: never show another file under the selected tab. */
+function showDocLoading(doc: Doc): void {
+  shownDocId = null;
+  const hint = document.getElementById("big-load");
+  if (hint) { hint.textContent = doc.large ? t("bigLoad") : "Loading " + doc.name + "…"; hint.removeAttribute("hidden"); }
+  const ae = document.activeElement as HTMLElement | null;
+  if (ae?.closest?.("#editor")) ae.blur(); // keystrokes must not land in the old document's DOM while it is covered
 }
 
 interface Section {
@@ -880,6 +931,85 @@ function refreshCodeLangs(): void {
   });
 }
 let codeBtnFor: HTMLElement | null = null; // the pre the button currently points at
+function codeLineCount(pre: HTMLElement): number {
+  const text = (pre.querySelector("code") || pre).textContent || "";
+  return text.replace(/\n$/, "").split("\n").length;
+}
+/** The pre a hovered element belongs to; also works on a collapsed WYSIWYG block, whose pres are hidden. */
+function codePreFor(target: Element | null): HTMLElement | null {
+  if (!target?.closest) return null;
+  // the WYSIWYG/IR editor root is itself <pre class="vditor-reset">: never treat it as a code block (hovering plain text
+  // used to put the controls on the whole editor, and Collapse then acted on the editor root)
+  const pre = target.closest<HTMLElement>("pre:not(.vditor-reset)");
+  if (pre && pre.querySelector("code")) return pre;
+  const host = target.closest<HTMLElement>(CODE_HOST_SEL);
+  return host?.querySelector<HTMLElement>("pre.vditor-wysiwyg__preview, pre.vditor-ir__preview, pre") || null;
+}
+// A code block's fold host: the whole WYSIWYG block / IR node (source + rendered copies), else the pre itself (split-view preview).
+const CODE_HOST_SEL = ".vditor-wysiwyg__block[data-type='code-block'], .vditor-ir__node[data-type='code-block']";
+function codeHostFor(pre: HTMLElement): HTMLElement {
+  return pre.closest<HTMLElement>(CODE_HOST_SEL) || pre;
+}
+/** Put a code block back in its resting (not-editing) look: the editor shows its source copy only while the caret is inside,
+ *  and a fold/unfold that moves the caret programmatically never tells the editor to hide it again (both copies stayed visible). */
+function restCodeHost(host: HTMLElement): void {
+  if (host.classList.contains("vditor-wysiwyg__block")) {
+    const src = host.querySelector<HTMLElement>(":scope > pre.vditor-wysiwyg__pre");
+    if (src && host.querySelector(":scope > pre.vditor-wysiwyg__preview")) src.style.display = "none";
+    document.querySelectorAll<HTMLElement>("#editor .vditor-wysiwyg > .vditor-panel").forEach((p) => { p.style.display = "none"; });
+  }
+  host.classList.remove("vditor-ir__node--expand");
+}
+function setCodeCollapsed(pre: HTMLElement, collapsing: boolean): void {
+  const host = codeHostFor(pre);
+  host.dataset.collapsed = collapsing ? "true" : "false";
+  const code = pre.querySelector("code");
+  const lang = pre.dataset.lang || (/language-([\w+#-]+)/.exec(code?.className || "")?.[1] ?? "code");
+  host.dataset.collapsedLabel = `${lang} \u00b7 ${codeLineCount(pre)} lines (collapsed)`;
+  // a caret left inside the code would type into a hidden block (or keep the source copy open): drop it
+  const sel = getSelection();
+  if (sel && sel.rangeCount && host.contains(sel.anchorNode)) sel.removeAllRanges();
+  restCodeHost(host);
+  if (codeBtnFor) positionCodeBtn(codeBtnFor);
+  refreshCodeFoldButtons();
+}
+/** Every foldable code block on screen in the current mode, with the pre that holds its code. */
+function codeFoldTargets(): { host: HTMLElement; pre: HTMLElement }[] {
+  const out: { host: HTMLElement; pre: HTMLElement }[] = [];
+  const seen = new Set<HTMLElement>();
+  document.querySelectorAll<HTMLElement>(`#editor ${CODE_HOST_SEL.split(", ").join(", #editor ")}, #editor .vditor-preview pre:not(.vditor-reset)`).forEach((el) => {
+    const host = el.matches(CODE_HOST_SEL) ? el : codeHostFor(el);
+    if (seen.has(host) || !host.getClientRects().length) return; // hidden panes (e.g. the preview of another mode) do not count
+    const pre = el.matches(CODE_HOST_SEL) ? codePreFor(el) : el;
+    if (!pre || !pre.querySelector("code")) return;
+    seen.add(host);
+    out.push({ host, pre });
+  });
+  return out;
+}
+function foldAllCode(collapsing: boolean): void {
+  for (const { host, pre } of codeFoldTargets()) {
+    const isFolded = host.dataset.collapsed === "true";
+    if (collapsing && !isFolded && codeLineCount(pre) >= 2) setCodeCollapsed(pre, true);
+    else if (!collapsing && isFolded) setCodeCollapsed(pre, false);
+  }
+  refreshCodeFoldButtons();
+}
+/** The toolbar fold pair (far right): up button = collapse all, down button = expand all, the dash between them is an
+ *  indicator. Each button is enabled (teal) only when it can act; the dash is teal when any block is collapsed. */
+function refreshCodeFoldButtons(): void {
+  const wrap = document.getElementById("btn-code-fold-all");
+  const up = document.getElementById("btn-code-collapse-all") as HTMLButtonElement | null;
+  const down = document.getElementById("btn-code-expand-all") as HTMLButtonElement | null;
+  if (!wrap || !up || !down) return;
+  const all = codeFoldTargets();
+  const anyFolded = all.some(({ host }) => host.dataset.collapsed === "true");
+  const anyOpen = all.some(({ host, pre }) => host.dataset.collapsed !== "true" && codeLineCount(pre) >= 2);
+  up.disabled = !anyOpen;
+  down.disabled = !anyFolded;
+  wrap.classList.toggle("is-folded", anyFolded);
+  wrap.classList.toggle("can-collapse", anyOpen);
+}
 function positionCodeBtn(pre: HTMLElement | null): void {
   const layer = document.getElementById("code-btn-layer");
   const controls = layer?.querySelector<HTMLElement>(".code-block-controls");
@@ -893,12 +1023,16 @@ function positionCodeBtn(pre: HTMLElement | null): void {
   }
   codeBtnFor = pre;
   const host = document.getElementById("editor-wrap")!.getBoundingClientRect();
-  const r = pre.getBoundingClientRect();
-  const collapseHost = pre.closest<HTMLElement>(".vditor-wysiwyg__block[data-type='code-block']") || pre;
+  const collapseHost = codeHostFor(pre);
+  // place on the fold host: a folded block's pres are display:none (zero rect), which used to throw the controls off the block
+  const r = collapseHost.getBoundingClientRect();
   const code = pre.querySelector("code");
   lang.textContent = pre.dataset.lang || (/language-([\w+#-]+)/.exec(code?.className || "")?.[1] ?? "text");
-  collapse.textContent = collapseHost.dataset.collapsed === "true" ? "⌄" : "⌃";
-  collapse.title = collapseHost.dataset.collapsed === "true" ? "Expand code block" : "Collapse code block";
+  const collapsed = collapseHost.dataset.collapsed === "true";
+  collapse.classList.toggle("is-expanded", !collapsed); // chevron points down = expand, up = collapse
+  collapse.title = collapsed ? "Expand code block (click the block)" : "Collapse code block (double-click the block)";
+  // collapsing only makes sense for blocks of 4+ lines; a collapsed block always offers Expand
+  collapse.hidden = !collapsed && codeLineCount(pre) < 4;
   controls.style.top = r.top - host.top + 4 + "px";
   controls.style.right = Math.max(0, host.right - r.right) + 8 + "px";
   controls.classList.add("visible");
@@ -918,8 +1052,8 @@ function initCodeBlocks(): void {
   const collapse = document.createElement("button");
   collapse.type = "button";
   collapse.className = "code-collapse-btn";
-  collapse.textContent = "⌃";
-  collapse.setAttribute("aria-label", "Collapse code block");
+  collapse.innerHTML = `<img src="${APP_ASSETS.chevron}" alt="" />`; // same chevron as the Mdaddy menu
+  collapse.setAttribute("aria-label", "Collapse or expand code block");
   const copy = document.createElement("button");
   copy.type = "button";
   copy.className = "code-copy-btn";
@@ -932,9 +1066,7 @@ function initCodeBlocks(): void {
     e.stopPropagation();
     const pre = codeBtnFor;
     if (!pre) return;
-    const collapseHost = pre.closest<HTMLElement>(".vditor-wysiwyg__block[data-type='code-block']") || pre;
-    collapseHost.dataset.collapsed = collapseHost.dataset.collapsed === "true" ? "false" : "true";
-    positionCodeBtn(pre);
+    setCodeCollapsed(pre, codeHostFor(pre).dataset.collapsed !== "true");
   });
   copy.addEventListener("click", async (e) => {
     e.stopPropagation();
@@ -947,24 +1079,58 @@ function initCodeBlocks(): void {
     window.setTimeout(() => { copy.innerHTML = copyIcon; copy.title = "Copy code"; }, 900);
   });
   controls.append(lang, collapse, copy);
+  document.documentElement.style.setProperty("--md-chevron", `url("${APP_ASSETS.chevron}")`);
   layer.appendChild(controls);
   // the button positions on whichever code block is hovered (event delegation: Vditor re-renders don't lose the binding)
   const ed = document.getElementById("editor")!;
   ed.addEventListener("pointerover", (e) => {
-    const pre = (e.target as Element).closest<HTMLElement>("pre");
-    if (pre && pre.querySelector("code")) positionCodeBtn(pre);
+    const pre = codePreFor(e.target as Element);
+    if (pre) positionCodeBtn(pre);
   });
   ed.addEventListener("pointerout", (e) => {
     const to = e.relatedTarget as Element | null;
-    if (!to || (!to.closest?.("pre") && !layer.contains(to))) positionCodeBtn(null);
+    if (!to || (!codePreFor(to) && !layer.contains(to))) positionCodeBtn(null);
   });
+  // click a collapsed block = expand (the caret must not land in the hidden code); double-click an expanded block = collapse,
+  // unless the user was already editing inside that block (then double-click keeps its normal word-select meaning)
+  let editingAtDown = false;
+  ed.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    const t = e.target as Element;
+    const folded = t.closest?.<HTMLElement>('[data-collapsed="true"]');
+    if (folded && ed.contains(folded)) {
+      e.preventDefault();
+      e.stopPropagation();
+      const pre = codePreFor(folded) || folded.querySelector<HTMLElement>("pre");
+      if (pre) setCodeCollapsed(pre, false);
+      return;
+    }
+    if (e.detail === 1) {
+      const pre = codePreFor(t);
+      const host = pre && codeHostFor(pre);
+      const a = getSelection()?.anchorNode || null;
+      editingAtDown = !!(host && a && host.contains(a));
+    }
+  }, true);
+  ed.addEventListener("dblclick", (e) => {
+    const pre = codePreFor(e.target as Element);
+    if (!pre || editingAtDown) return;
+    if (codeLineCount(pre) < 2) return; // nothing to fold
+    e.preventDefault();
+    e.stopPropagation();
+    getSelection()?.removeAllRanges();
+    setCodeCollapsed(pre, true);
+  }, true);
   // language badge: editor subtree changes (input / re-render / mode switch) → debounced tagging
   const obs = new MutationObserver(() => {
     window.clearTimeout(codeLangTimer);
-    codeLangTimer = window.setTimeout(refreshCodeLangs, 300);
+    codeLangTimer = window.setTimeout(() => { refreshCodeLangs(); refreshCodeFoldButtons(); }, 300);
   });
   obs.observe(ed, { childList: true, subtree: true });
   refreshCodeLangs();
+  document.getElementById("btn-code-collapse-all")?.addEventListener("click", () => foldAllCode(true));
+  document.getElementById("btn-code-expand-all")?.addEventListener("click", () => foldAllCode(false));
+  refreshCodeFoldButtons();
 }
 
 function initHeadingControls(): void {
@@ -1237,7 +1403,7 @@ function initImageActions(): void {
 async function deleteSection(id: string) {
   if (!vditor) return;
   const doc = activeDoc();
-  if (!doc) return;
+  if (!doc || doc.lazy || doc.loading) return; // outline edits only on a loaded document
   const secs = parseSections(doc.content);
   const s = secs.find((x) => x.id === id);
   if (!s) return;
@@ -1258,13 +1424,14 @@ async function deleteSection(id: string) {
   const lines = doc.content.split("\n");
   doc.content = lines.slice(0, s.start).concat(lines.slice(s.end + 1)).join("\n");
   doc.undoStack.push(previous);
-  if (doc.undoStack.length > 100) doc.undoStack.shift();
+  trimUndo(doc);
   doc.redoStack.length = 0;
   doc.dirty = true;
   snapReset(doc);
   suppressInput = true;
   vditor.setValue(doc.content);
   suppressInput = false;
+  shownDocId = doc.id;
   rebuildOutline();
   renderTabs();
   updateTitle();
@@ -1276,7 +1443,7 @@ async function deleteSection(id: string) {
 function moveSection(dragId: string, targetId: string, pos: "before" | "after") {
   if (!vditor) return;
   const doc = activeDoc();
-  if (!doc) return;
+  if (!doc || doc.lazy || doc.loading) return; // outline edits only on a loaded document
   const secs = parseSections(doc.content);
   const drag = secs.find((x) => x.id === dragId);
   const target = secs.find((x) => x.id === targetId);
@@ -1293,13 +1460,14 @@ function moveSection(dragId: string, targetId: string, pos: "before" | "after") 
   const scrollTop = editorScrollEl()?.scrollTop ?? 0;
   doc.content = work.join("\n");
   doc.undoStack.push(previous);
-  if (doc.undoStack.length > 100) doc.undoStack.shift();
+  trimUndo(doc);
   doc.redoStack.length = 0;
   doc.dirty = true;
   snapReset(doc);
   suppressInput = true;
   vditor.setValue(doc.content);
   suppressInput = false;
+  shownDocId = doc.id;
   rebuildOutline();
   renderTabs();
   updateTitle();
@@ -1317,6 +1485,63 @@ function fixToolbarTooltipDirection() {
 }
 
 // ---- tabs ----
+// Firefox-style tab moving between windows (HTML5 drag-and-drop works because dragDropEnabled=false):
+// drop on another Mdaddy window = the tab moves there; drop outside every Mdaddy window = it tears off into a new window.
+// The file is the hand-off (unsaved changes are saved first); untitled documents cannot move.
+const TAB_MIME = "application/x-mdaddy-tab";
+const WINDOW_TOKEN = Math.random().toString(36).slice(2) + Date.now().toString(36);
+let draggingTabId: string | null = null;
+function bindTabDrag(tab: HTMLElement, doc: Doc): void {
+  tab.draggable = true;
+  tab.addEventListener("dragstart", (e) => {
+    if ((e.target as HTMLElement).closest("input") || !e.dataTransfer) { e.preventDefault(); return; } // renaming: keep text selection
+    if (!doc.path) {
+      e.preventDefault();
+      showToast("Save this document first to move it to another window.", "info");
+      return;
+    }
+    if (doc.dirty) void saveDoc(doc); // the receiving window reads the file: write pending edits now (done long before the drop)
+    draggingTabId = doc.id;
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData(TAB_MIME, JSON.stringify({ path: doc.path, w: WINDOW_TOKEN }));
+  });
+  tab.addEventListener("dragend", (e) => {
+    draggingTabId = null;
+    void finishTabDrag(doc, e.dataTransfer?.dropEffect || "none", e.screenX, e.screenY);
+  });
+}
+/** Source side of a tab drag: moved into another window → close here; dropped outside every Mdaddy window → tear off. */
+async function finishTabDrag(doc: Doc, effect: string, sx: number, sy: number): Promise<void> {
+  if (!docs.includes(doc) || !doc.path) return;
+  const inside = sx >= window.screenX && sx <= window.screenX + window.outerWidth && sy >= window.screenY && sy <= window.screenY + window.outerHeight;
+  const moved = effect === "move";
+  if (!moved && inside) return; // dropped back on this window: nothing to do
+  if (doc.dirty && !(await saveDoc(doc))) { showToast("Could not save the tab before moving it; it stays here.", "danger"); return; }
+  if (!moved) {
+    const r = window.devicePixelRatio || 1;
+    try { await invoke("open_in_new_window", { path: doc.path, x: Math.round(sx * r), y: Math.round(sy * r) }); }
+    catch (err) { showToast(String(err), "danger"); return; }
+  }
+  await closeDoc(doc.id);
+}
+/** Receiving side: a tab dragged in from another Mdaddy window opens here (same file, read from disk). */
+function acceptTabDrop(e: DragEvent): boolean {
+  const raw = e.dataTransfer?.getData(TAB_MIME);
+  if (!raw) return false;
+  try {
+    const data = JSON.parse(raw) as { path?: string; w?: string };
+    if (data.w !== WINDOW_TOKEN && data.path) {
+      void loadFile(data.path);
+      void getCurrentWindow().setFocus().catch(() => {});
+    }
+  } catch { /* malformed payload: ignore */ }
+  return true;
+}
+/** Tab hover text: the file path with forward slashes, the leading C:/Users/ dropped (C:\Users\micro\github\x\start.md → micro/github/x/start.md). */
+function tabPathTip(doc: Doc): string {
+  if (!doc.path) return doc.name;
+  return doc.path.replace(/\\/g, "/").replace(/^[a-z]:\/users\//i, "");
+}
 // v0.3.15 tab multi-select (Notepad++ style): Ctrl+Click adds/removes from the selection, which the context menu "Close selected" closes in bulk
 const tabSel = new Set<string>();
 function renderTabs() {
@@ -1327,10 +1552,26 @@ function renderTabs() {
     if ((e.target as HTMLElement).closest(".tab")) return; // clicked on a tab: let the tab handle it
     openDoc(null, "", t("untitled"));
   };
+  // 2026-12-21 keyboard tab navigation: clicking a tab focuses the tab bar; then Left/Right = previous/next tab,
+  // Up/Down = nearest tab in the row above/below (the bar wraps into rows), Enter/Esc = back to the editor.
+  bar.onkeydown = (e) => {
+    if (e.target !== bar || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+    if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); focusEditorPane(); return; }
+    const dir = ({ ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" } as Record<string, "left" | "right" | "up" | "down">)[e.key];
+    if (!dir) return;
+    e.preventDefault(); e.stopPropagation();
+    const id = neighbourTabId(bar, dir);
+    if (!id || id === activeId) return;
+    tabSel.clear();
+    switchDoc(id);
+    bar.querySelector<HTMLElement>(`.tab[data-doc-id="${id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
   docs.forEach((doc) => {
     const tab = document.createElement("div");
     tab.className = "tab" + (doc.id === activeId ? " active" : "") + (tabSel.has(doc.id) ? " sel" : "") + (doc.lazy ? " lazy" : ""); // v0.3.26 lazy = lazy session placeholder (italic grey)
     tab.dataset.docId = doc.id;
+    tab.dataset.tip = tabPathTip(doc);
+    bindTabDrag(tab, doc);
     const name = document.createElement("span");
     name.className = "tab-name";
     name.textContent = (doc.dirty ? "● " : "") + doc.name;
@@ -1346,6 +1587,7 @@ function renderTabs() {
     tab.appendChild(name);
     tab.appendChild(close);
     tab.addEventListener("click", (e) => {
+      if (!(e.target as HTMLElement).closest(".tab-close, .tab-rename")) bar.focus({ preventScroll: true }); // arrow keys now walk the tabs
       if (e.ctrlKey || e.metaKey) {
         // Ctrl+Click: add/remove from multi-select (does not switch documents, Notepad++-style selection)
         if (tabSel.has(doc.id)) { tabSel.delete(doc.id); tab.classList.remove("sel"); }
@@ -1378,6 +1620,33 @@ function renderTabs() {
     bar.appendChild(tab);
   });
   updateSaveState(); // v0.4.0 status-bar save state: dirty changes always pass through renderTabs (same source as the tab ●)
+}
+
+/** The tab to move to from the active one. Left/Right wrap around; Up/Down pick the tab in the next row up/down whose
+ *  centre is closest horizontally (null when there is no such row). */
+function neighbourTabId(bar: HTMLElement, dir: "left" | "right" | "up" | "down"): string | null {
+  const tabs = [...bar.querySelectorAll<HTMLElement>(".tab")];
+  if (!tabs.length) return null;
+  let i = tabs.findIndex((x) => x.dataset.docId === activeId);
+  if (i < 0) i = 0;
+  if (dir === "left" || dir === "right") {
+    const j = (i + (dir === "right" ? 1 : -1) + tabs.length) % tabs.length;
+    return tabs[j].dataset.docId || null;
+  }
+  const cur = tabs[i].getBoundingClientRect();
+  const cx = cur.left + cur.width / 2;
+  const rows = tabs.map((x) => ({ el: x, r: x.getBoundingClientRect() }))
+    .filter(({ r }) => (dir === "down" ? r.top > cur.top + cur.height / 2 : r.top < cur.top - cur.height / 2));
+  if (!rows.length) return null;
+  const rowTop = dir === "down" ? Math.min(...rows.map(({ r }) => r.top)) : Math.max(...rows.map(({ r }) => r.top));
+  const row = rows.filter(({ r }) => Math.abs(r.top - rowTop) < cur.height / 2);
+  row.sort((a, b) => Math.abs(a.r.left + a.r.width / 2 - cx) - Math.abs(b.r.left + b.r.width / 2 - cx));
+  return row[0]?.el.dataset.docId || null;
+}
+function focusEditorPane(): void {
+  const ed = [...document.querySelectorAll<HTMLElement>("#editor .vditor-wysiwyg pre.vditor-reset, #editor .vditor-ir pre.vditor-reset, #editor .vditor-sv pre.vditor-reset")]
+    .find((x) => x.getClientRects().length);
+  ed?.focus();
 }
 
 // v0.4.11 double-click tab name to rename: the name span is swapped for an input in place, Enter/blur submits, Esc cancels.
@@ -1432,11 +1701,17 @@ function openTabMenu(docId: string, x: number, y: number): void {
   // shown when the selection has >1 tab (right-clicking any tab can close the selection; the target need not be in it)
   const multi = tabSel.size > 1;
   selBtn.hidden = !multi;
-  selBtn.textContent = t("tabCloseSelected"); // v0.3.16 count suffix removed at the user's request
   (menu.querySelector("#tab-close-actions") as HTMLElement).hidden = multi;
   const doc = docs.find((item) => item.id === docId);
-  const revert = menu.querySelector<HTMLButtonElement>('[data-act="revert"]')!;
-  revert.disabled = !doc?.dirty || !doc.path;
+  const order = Array.from(document.querySelectorAll<HTMLElement>("#tabs .tab")).map((el) => el.dataset.docId);
+  const at = order.indexOf(docId);
+  const btn = (act: string) => menu.querySelector<HTMLButtonElement>(`[data-act="${act}"]`)!;
+  btn("close-left").disabled = at <= 0;
+  btn("close-right").disabled = at < 0 || at >= order.length - 1;
+  btn("close-others").disabled = order.length < 2;
+  btn("save").disabled = !!doc?.path && !doc.dirty; // untitled documents can always be saved (asks for a path)
+  btn("revert").disabled = !doc?.dirty || !doc.path;
+  menu.querySelectorAll<HTMLElement>("kbd[data-key-for]").forEach((k) => { k.textContent = keyFor(k.dataset.keyFor!); });
   menu.hidden = false;
   const mw = menu.offsetWidth, mh = menu.offsetHeight;
   menu.style.left = Math.min(x, window.innerWidth - mw - 4) + "px";
@@ -1466,6 +1741,15 @@ function initTabMenu(): void {
     else if (act === "close-left") toClose = idsInOrder.slice(0, idsInOrder.indexOf(target));
     else if (act === "close-all") toClose = idsInOrder;
     else if (act === "close-selected") toClose = idsInOrder.filter((id) => tabSel.has(id));
+    else if (act === "save" || act === "save-as") {
+      const doc = docs.find((item) => item.id === target);
+      if (!doc) return;
+      // the active tab is read from the editor; background tabs already hold their current text in doc.content
+      if (doc.lazy || doc.loading) return;
+      if (act === "save-as") await saveDocAs(doc);
+      else if (await saveDoc(doc)) showToast(t("statusSaved") + " " + doc.name, "success");
+      return;
+    }
     else if (act === "revert") {
       const doc = docs.find((item) => item.id === target);
       if (!doc?.dirty || !doc.path) return;
@@ -1529,7 +1813,7 @@ function snapOnInput(doc: Doc, cur: string): void {
     snapStepOpen = true;
     if (doc.undoStack[doc.undoStack.length - 1] !== snapBase) {
       doc.undoStack.push(snapBase);
-      if (doc.undoStack.length > 100) doc.undoStack.shift(); // stack depth limit
+      trimUndo(doc); // stack depth limit
     }
     doc.redoStack.length = 0;
     syncUndoBtns();
@@ -1557,11 +1841,11 @@ function flushValueSync(doc: Doc): void {
   window.clearTimeout(valueSyncTimer);
   valueSyncPending = false;
   if (switchApplyPending) return; // no reads during switch loading (see the switchApplyPending comment)
-  if (!vditor || activeDoc()?.id !== doc.id) return; // guard: after switching/closing tabs mdValue() already returns
-  // another document's content, backfilling would mix documents (switchDoc already saved the leaving document's value itself)
-  if (doc.lazy || doc.loading) return; // v0.3.26 lazy loading window: timer fired late, discard
-  const v = mdValue();
-  if (v !== "" || doc.content === "") doc.content = v; // empty-value guard (same as options.input)
+  // guard: after switching/closing tabs the editor holds another document, backfilling would mix documents
+  const v = readEditorFor(doc);
+  if (v === null) return;
+  doc.content = v;
+  doc.dirty = differsFromDisk(doc, v);
   doc.large = v.length > LARGE_DOC_CHARS; // a small document that grew past the threshold also switches to the deferred channel
   doc.bytes = utf8Bytes(v); // v0.3.26 status-bar size updated on flush
   snapOnInput(doc, v);
@@ -1621,7 +1905,7 @@ document.addEventListener("keyup", (e) => {
   window.setTimeout(() => {
     if (suppressInput || !vditor) return;
     const doc = activeDoc();
-    if (!doc || snapStepOpen) return; // an input signal already opened a step, don't repeat
+    if (!doc || snapStepOpen || shownDocId !== doc.id) return; // an input signal already opened a step, don't repeat
     if (doc.large) { scheduleValueSync(doc); return; } // v0.3.25 large documents: the deletion fallback uses the deferred channel
     const v = mdValue();
     if (v !== snapBase) snapOnInput(doc, v); // compare with snapBase: doc.content is refreshed by the 30s autosave, using it would miss steps (user measured: button still grey after deleting a heading)
@@ -1640,6 +1924,7 @@ document.addEventListener("input", (e) => {
   if (!t?.closest?.(".vditor")) return;
   const doc = activeDoc();
   if (doc && (doc.lazy || doc.loading)) return; // v0.3.26 lazy loading window: discard old-document signals (prevents mixing)
+  if (!doc || shownDocId !== doc.id) return; // the editor does not hold the selected tab: never attribute this edit to it
   if (doc && vditor) {
     // v0.3.25 large documents: mdValue per key (465ms at 570k characters) is unbearable — each key only resets the 400ms idle timer (a cheap
     // signal that preserves the sense that "an edit happened"); when idle flushValueSync reads once and backfills (granularity = input burst).
@@ -1692,6 +1977,7 @@ function syncUndoBtnsSoon(): void { // async race fallback: refresh once 300ms a
 let lastUndoMs = 0, lastRedoMs = 0;
 function docUndo(): void {
   const doc = activeDoc();
+  if (doc && shownDocId !== doc.id) return; // editor holds another document (loading): undo would mix them
   if (!doc || !vditor) return;
   const nowMs = Date.now();
   if (nowMs - lastUndoMs < 700) return; // forwarded duplicate of the same keypress, drop it (Vditor's forwarding chain via the afterRender timer measured up to 577ms late)
@@ -1709,6 +1995,7 @@ function docUndo(): void {
 }
 function docRedo(): void {
   const doc = activeDoc();
+  if (doc && shownDocId !== doc.id) return;
   if (!doc || !vditor || doc.redoStack.length === 0) return;
   const nowMs = Date.now();
   if (nowMs - lastRedoMs < 700) return; // duplicate call from Vditor forwarding a button click, drop it
@@ -1730,7 +2017,7 @@ function restoreDocValue(doc: Doc, v: string): void {
   vditor!.setValue(v, true);
   suppressInput = false;
   snapBase = v;
-  doc.dirty = v !== doc.base; // base = on-disk content; undoing back to match the disk = clean
+  doc.dirty = differsFromDisk(doc, v); // base = on-disk content; undoing back to match the disk = clean
   updateTitle();
   renderTabs();
   scheduleOutline();
@@ -1808,13 +2095,13 @@ function switchDoc(id: string) {
   document.getElementById("ext-mod-bar")?.setAttribute("hidden", ""); // the external-change bar is bound to its document, hide when leaving
   extBarDoc = "";
   // save the current document's content to its Doc (getValue guard: empty values don't overwrite)
-  if (vditor) {
-    const cur = activeDoc();
-    if (cur) {
-      const v = mdValue();
-      if (v !== "" || cur.content === "") cur.content = v;
-      if (!cur.lazy) cur.scrollTop = editorScrollEl()?.scrollTop ?? cur.scrollTop; // v0.3.26 reading position saved on leave
-    }
+  // only when the editor really holds that document (readEditorFor): leaving a tab whose content never loaded
+  // must not copy whatever the editor was showing into it
+  const cur = activeDoc();
+  if (cur && shownDocId === cur.id) {
+    const v = readEditorFor(cur);
+    if (v !== null) cur.content = v;
+    cur.scrollTop = editorScrollEl()?.scrollTop ?? cur.scrollTop; // v0.3.26 reading position saved on leave
   }
   const doc = docs.find((d) => d.id === id);
   if (!doc) return;
@@ -1822,6 +2109,9 @@ function switchDoc(id: string) {
   // so renderTabs highlights correctly; after the read finishes it comes back into switchDoc for applyContent)
   if (doc.lazy) {
     activeId = id;
+    ++switchSeq; // any older pending large-document apply is void now
+    switchApplyPending = null;
+    showDocLoading(doc); // the selected tab must never show the previous file while this one reads from disk
     renderTabs();
     updateTitle();
     void loadLazyDoc(doc);
@@ -1839,6 +2129,9 @@ function switchDoc(id: string) {
     suppressInput = true;
     vditor.setValue(doc.content, true);
     suppressInput = false;
+    shownDocId = doc.id; // the editor now really holds this document (blank documents show blank)
+    if (!doc.dirty && !doc.large && doc.content === doc.base) doc.baseNorm = mdValue(); // editor's form of the saved text
+    document.getElementById("big-load")?.setAttribute("hidden", "");
     snapReset(doc); // undo baseline follows the new document (per-doc stack isolation)
     rebuildOutline();
     // v0.3.26 reading position: setValue resets scrolling to zero, so scroll back after loading (session restore uses restoreScroll,
@@ -1854,8 +2147,7 @@ function switchDoc(id: string) {
     // v0.3.25 large documents: a synchronous setValue blocks 1-6s (570k characters 1.2s), so show the loading notice first and yield with a double rAF
     // (so the notice paints first) before loading — the user gets feedback while blocked; applyContent clears the notice as a fallback (including when taken over)
     switchApplyPending = id;
-    const hint = document.getElementById("big-load");
-    if (hint) { hint.textContent = t("bigLoad"); hint.removeAttribute("hidden"); }
+    showDocLoading(doc); // opaque cover: the old document stays hidden until the new one is in the editor
     requestAnimationFrame(() => requestAnimationFrame(() => {
       applyContent();
       document.getElementById("big-load")?.setAttribute("hidden", "");
@@ -1873,6 +2165,7 @@ function showEmptyState() {
   document.getElementById("big-load")?.setAttribute("hidden", ""); // clear any leftover large-file loading notice
   document.getElementById("empty-state")!.hidden = false;
   if (vditor) { suppressInput = true; vditor.setValue("", true); suppressInput = false; }
+  shownDocId = null;
   const ul = document.getElementById("outline");
   if (ul) ul.innerHTML = '<li class="empty">' + esc(t("noOpenFile")) + "</li>";
   updateTitle(); // fallback: make sure the empty state shows "(none)" as the title instead of a stale document name
@@ -1880,6 +2173,25 @@ function showEmptyState() {
 function hideEmptyState() {
   document.getElementById("empty-state")!.hidden = true;
 }
+
+/** Ctrl+U reopens recently closed tabs, newest first; the last 3 closed files are remembered (2026-12-22). */
+const closedTabs: string[] = [];
+function rememberClosed(path: string): void {
+  const i = closedTabs.indexOf(path);
+  if (i >= 0) closedTabs.splice(i, 1);
+  closedTabs.push(path);
+  while (closedTabs.length > 3) closedTabs.shift();
+}
+function reopenClosedTab(): void {
+  while (closedTabs.length) {
+    const p = closedTabs.pop()!;
+    if (docs.some((d) => d.path === p)) continue;
+    void loadFile(p);
+    return;
+  }
+  showToast("No recently closed tabs", "info");
+}
+(window as any).__mdClosedTabs = () => [...closedTabs];
 
 async function closeDoc(id: string) {
   const idx = docs.findIndex((d) => d.id === id);
@@ -1894,6 +2206,7 @@ async function closeDoc(id: string) {
     }
   }
   docs.splice(idx, 1);
+  if (doc.path) rememberClosed(doc.path);
   if (activeId === id) {
     activeId = null;
     const next = docs[idx] || docs[idx - 1] || null;
@@ -1982,6 +2295,7 @@ function utf8Bytes(s: string): number {
   return new TextEncoder().encode(s).length;
 }
 function saveSession(): void {
+  if (soloInstance) return; // a solo window never overwrites the main window's saved tabs
   // documents without a path (untitled/welcome) are not in the session; lazy placeholders are kept too (they have a path, read on activation)
   const active = activeDoc();
   if (active && !active.lazy) active.scrollTop = editorScrollEl()?.scrollTop ?? active.scrollTop;
@@ -2014,6 +2328,7 @@ async function loadLazyDoc(doc: Doc, silent = false): Promise<void> {
     doc.content = content.replace(/\r\n/g, "\n"); // CRLF normalisation (same as openDoc, prevents phantom dirty)
     doc.encoding = enc || "";
     doc.base = doc.content;
+    doc.baseNorm = undefined; // captured when the editor shows it (applyContent)
     doc.large = doc.content.length > LARGE_DOC_CHARS;
     doc.bytes = utf8Bytes(doc.content);
     doc.dirty = false;
@@ -2029,7 +2344,9 @@ async function loadLazyDoc(doc: Doc, silent = false): Promise<void> {
     return;
   }
   doc.loading = false;
-  switchDoc(doc.id); // lazy=false takes the normal load path (restoreScroll is consumed at the end of applyContent)
+  // only show it if it is still the selected tab: a slow read finishing after the user moved on must not pull the view back
+  if (activeId === doc.id) switchDoc(doc.id); // lazy=false takes the normal load path (restoreScroll is consumed at the end of applyContent)
+  else renderTabs();
 }
 
 // Startup session restore: success = true (boot skips the welcome page). Not restored when there is a startup file (double-clicking a .md = clear intent)
@@ -2039,7 +2356,7 @@ async function restoreSession(): Promise<boolean> {
   const tabs = s.tabs.filter((x) => x && typeof x.p === "string").slice(0, 20);
   if (tabs.length === 0) return false;
   const activePath = typeof s.a === "string" ? s.a : tabs[0].p;
-  let activeId = "";
+  let pickId = "";
   for (const tab of tabs) {
     const doc: Doc = {
       id: newDocId(),
@@ -2062,17 +2379,21 @@ async function restoreSession(): Promise<boolean> {
       bytes: 0,
     };
     docs.push(doc);
-    if (tab.p === activePath) activeId = doc.id;
+    if (tab.p === activePath) pickId = doc.id;
   }
   hideEmptyState();
-  if (activeId) {
-    const d = docs.find((x) => x.id === activeId)!;
+  if (pickId) {
+    const d = docs.find((x) => x.id === pickId)!;
+    activeId = pickId; // global selection first: loadLazyDoc only shows a document that is still the selected tab
+    showDocLoading(d);
+    renderTabs();
     await loadLazyDoc(d, true); // active tab loads synchronously (including the large-document path/defences); silent = dead files cleared quietly
-    if (!docs.some((x) => x.id === activeId)) {
+    if (!docs.some((x) => x.id === pickId)) {
       // active tab is dead: other tabs left → activate the first (lazy, switchDoc reads it); none left → treat as no session and open the welcome page
       if (docs.length === 0) return false;
       const next = docs[0];
       activeId = next.id;
+      showDocLoading(next);
       renderTabs();
       updateTitle();
       void loadLazyDoc(next, true);
@@ -2170,6 +2491,7 @@ async function reloadFromDisk(doc: Doc): Promise<void> {
     const content = raw.replace(/\r\n/g, "\n"); // CRLF normalisation (same as openDoc, prevents phantom dirty)
     doc.content = content;
     doc.base = content;
+    doc.baseNorm = undefined;
     doc.large = content.length > LARGE_DOC_CHARS;
     doc.bytes = utf8Bytes(content);
     doc.dirty = false;
@@ -2180,6 +2502,8 @@ async function reloadFromDisk(doc: Doc): Promise<void> {
       suppressInput = true;
       vditor!.setValue(content, true);
       suppressInput = false;
+      shownDocId = doc.id;
+      if (!doc.large) doc.baseNorm = mdValue();
       snapReset(doc);
       rebuildOutline();
       doc.scrollTop = 0;
@@ -2319,6 +2643,11 @@ function recentList(): string[] {
   const r = uiStateAll.recent;
   return Array.isArray(r) ? (r as unknown[]).filter((x): x is string => typeof x === "string") : [];
 }
+/** Recent-file label: parent folder + file name, e.g. NarganEYES/start.md (so same-named files in different folders can be told apart). */
+function recentLabel(p: string): string {
+  const parts = p.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
+  return parts.length >= 2 ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}` : parts[0] || p;
+}
 function pushRecent(path: string): void {
   const list = recentList().filter((p) => p !== path);
   list.unshift(path);
@@ -2335,7 +2664,7 @@ function renderRecent(): void {
     }
     for (const p of rows) {
       const li = document.createElement("li");
-      const name = p.split(/[\\/]/).pop() || p;
+      const name = recentLabel(p);
       li.innerHTML = compact
         ? `<span class="rn">${esc(name)}</span>`
         : `<span class="rn">${esc(name)}</span><span class="rp">${esc(p)}</span>`;
@@ -2343,6 +2672,11 @@ function renderRecent(): void {
       li.addEventListener("click", () => {
         closeBrandUi();
         void loadFile(p);
+      });
+      li.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openRecentMenu(p, e.clientX, e.clientY);
       });
       ul.appendChild(li);
     }
@@ -2353,7 +2687,47 @@ function renderRecent(): void {
   if (expanded) buildRows(expanded, list, false);
 }
 
+/** Right-click on a Recents row: "Remove from list" (2026-12-22). */
+let recentMenuPath: string | null = null;
+function openRecentMenu(path: string, x: number, y: number): void {
+  const menu = document.getElementById("recent-menu");
+  if (!menu) return;
+  recentMenuPath = path;
+  menu.hidden = false;
+  menu.style.left = Math.min(x, window.innerWidth - menu.offsetWidth - 4) + "px";
+  menu.style.top = Math.min(y, window.innerHeight - menu.offsetHeight - 4) + "px";
+}
+function hideRecentMenu(): void {
+  const menu = document.getElementById("recent-menu");
+  if (menu) menu.hidden = true;
+  recentMenuPath = null;
+}
+function removeRecent(path: string): void {
+  saveUiStateKey("recent", recentList().filter((p) => p !== path));
+  renderRecent();
+}
+function initRecentMenu(): void {
+  document.getElementById("recent-menu")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const btn = (e.target as HTMLElement).closest("button[data-act]") as HTMLButtonElement | null;
+    const path = recentMenuPath;
+    hideRecentMenu();
+    if (btn?.dataset.act === "remove" && path) removeRecent(path);
+  });
+  document.addEventListener("mousedown", (e) => {
+    if (!(e.target as Element | null)?.closest?.("#recent-menu")) hideRecentMenu();
+  }, true);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideRecentMenu(); }, true);
+  document.getElementById("brand-recent-clear")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    saveUiStateKey("recent", []);
+    renderRecent();
+    showToast("Recent history cleared", "info");
+  });
+}
+
 function closeBrandUi(): void {
+  hideRecentMenu();
   const wrap = document.getElementById("brand-wrap");
   const menu = document.getElementById("brand-menu") as HTMLElement | null;
   if (menu) menu.hidden = true;
@@ -3018,7 +3392,7 @@ function renderQoList(): void {
   qoFiltered.forEach((p, i) => {
     const li = document.createElement("li");
     if (i === qoSel) li.classList.add("sel");
-    const name = p.split(/[\\/]/).pop() || p;
+    const name = recentLabel(p);
     li.innerHTML = `<span class="rn">${esc(name)}</span><span class="rp">${esc(p)}</span>`;
     li.title = p;
     li.addEventListener("click", () => { closeQuickOpen(); loadFile(p); });
@@ -3060,7 +3434,7 @@ function renderCmdkList(): void {
     .slice(0, 5)
     .map<CmdkItem>((p) => ({
       kind: "file",
-      label: p.split(/[\\/]/).pop() || p,
+      label: recentLabel(p),
       sub: p.replace(/[\\/][^\\/]*$/, ""),
       run: () => { void loadFile(p); },
     }));
@@ -3492,7 +3866,9 @@ function initSidePanels(): void {
 
 function updateTitle() {
   // v0.3.16 the toolbar file-name display was removed at the user's request (tabs already show it); the encoding badge stays
-  document.getElementById("encoding-badge")!.textContent = activeDoc()?.encoding ? ` ${activeDoc()!.encoding}` : "";
+  // only flag unusual encodings (saving converts them to UTF-8); plain UTF-8 is the norm and not worth showing
+  const enc = activeDoc()?.encoding || "";
+  document.getElementById("encoding-badge")!.textContent = enc && !/^utf-?8$/i.test(enc) ? ` ${enc}` : "";
 }
 
 async function loadFile(path: string) {
@@ -3558,6 +3934,9 @@ async function handleOpenPdf(pdfPath: string) {
 }
 
 let pendingFile: string | null = null;
+// Solo window (Shift+open from Explorer, or a tab torn off another window): shows only what it was opened with,
+// never restores the saved tab session and never overwrites it (the main window owns the session).
+let soloInstance = false;
 
 // Caret fallback for the table floating bar's "move row up/down": the most recently clicked cell. A document-level capture listener attached once
 // (the editor's pre.vditor-reset is destroyed and rebuilt by Vditor, a listener on the element would be lost with it).
@@ -3646,7 +4025,7 @@ function vditorOptions(mode: EditorMode): VditorOptions {
             // without recording a step they can't be undone (proven by the B19 redo chain). Discrete button operations record one step each (no 900ms merging).
             if (doc.content !== "" && v !== doc.content) {
               doc.undoStack.push(doc.content);
-              if (doc.undoStack.length > 100) doc.undoStack.shift();
+              trimUndo(doc);
               doc.redoStack.length = 0;
             }
             doc.content = v;
@@ -3709,6 +4088,8 @@ function vditorOptions(mode: EditorMode): VditorOptions {
       math: { engine: "KaTeX", inlineDigit: true },
       // automatically add spaces between CJK and Latin text (render layer only, not written back to the source)
       markdown: { autoSpace: true },
+      // preview width buttons only: Vditor's default also adds two Chinese social-platform copy buttons (CJK glyph icons)
+      actions: ["desktop", "tablet", "mobile"],
       // local relative-path images preview in the editor: the source keeps relative paths (portable), rendering converts them to
       // asset:// URLs (the webview can't resolve relative file paths against the app origin and would show broken images)
       transform: (html: string): string => resolvePreviewImages(html),
@@ -3738,13 +4119,15 @@ function vditorOptions(mode: EditorMode): VditorOptions {
       if (switchApplyPending) return; // v0.3.25 large-document switch loading: discard signals from the old DOM (prevents mixing documents)
       const doc = activeDoc();
       if (doc && (doc.lazy || doc.loading)) return; // v0.3.26 lazy loading window: vditor still holds the old document, discard (prevents mixing)
+      if (doc && shownDocId !== doc.id) return;
       if (doc && vditor) {
         if (doc.large) { // v0.3.25 large document: deferred value channel (the native input capture layer already set dirty and scheduled)
           scheduleValueSync(doc);
         } else {
-          const v = mdValue();
-          if (v !== "" || doc.content === "") doc.content = v; // guard: empty values don't overwrite
-          doc.dirty = true;
+          const v = readEditorFor(doc);
+          if (v === null) return; // the editor does not hold this tab's document: drop the signal
+          doc.content = v;
+          doc.dirty = differsFromDisk(doc, v);
           doc.large = v.length > LARGE_DOC_CHARS; // a small document that grew past the threshold (e.g. pasting a large block) switches to the deferred channel
           snapOnInput(doc, v); // v0.3.21 custom undo stack: record snapshots split by input pauses
         }
@@ -3766,12 +4149,16 @@ function vditorOptions(mode: EditorMode): VditorOptions {
           if (old !== formatToolbar) old.remove();
         });
         shell?.appendChild(formatToolbar);
+        // the code fold toggle sits after the formatter = the far right edge of the window
+        const foldAll = document.getElementById("btn-code-fold-all");
+        if (foldAll) shell?.appendChild(foldAll);
       }
       if (formatToolbar && textColorControlsEl) {
         formatToolbar.appendChild(textColorControlsEl);
         textColorControlsEl.removeAttribute("hidden");
       }
       styleToolbarGlyphs();
+      relabelToolbarMenus();
       fixToolbarTooltipDirection();
       setupUndoToolbar(); // v0.3.21 undo/redo button hijack (rebound after a mode/language switch rebuilds the toolbar)
       // v0.4.1 reassert the Vditor level after every mount/rebuild (including the hljs codeTheme — options has no such field,
@@ -3781,8 +4168,19 @@ function vditorOptions(mode: EditorMode): VditorOptions {
       // buttons based on **its own stack** — its redo stack is always empty (the undo branch is disabled) → after every edit it disables redo,
       // after opening a document it enables undo, racing the custom stack's button state; whoever sets last is the symptom (confirmed at dist line 14274).
       // The instance method is monkey-patched to a no-op; the initial grey state it sets during construction (empty-stack semantics) happens to be kept.
-      const vu = (vditor as unknown as { undo?: { resetIcon?: (v: unknown) => void } }).undo;
+      // (the Undo object lives on the internal instance vditor.vditor.undo — the public instance has no .undo, so the earlier
+      // patch on vditor.undo never applied; both are patched on the real object now)
+      type VUndo = { resetIcon?: (v: unknown) => void; addToUndoStack?: (v: unknown) => void };
+      const vu = (vditor as unknown as { vditor?: { undo?: VUndo }; undo?: VUndo }).vditor?.undo
+        ?? (vditor as unknown as { undo?: VUndo }).undo;
       if (vu?.resetIcon) vu.resetIcon = () => {};
+      // 2026-12-21 speed: Vditor's own undo stack is never used (Ctrl+Z / the buttons run the custom stack), but after every
+      // render, setValue and toolbar command it diffed the whole editor HTML (diff_bisect ~400-600ms per mode switch / tab
+      // switch on a 25KB document = "shortcuts are very slow"). Patched on the prototype so the next instance's first render
+      // is covered too. With nothing pushed its undo()/redo() stay no-ops (stack length < 2).
+      const proto = vu ? Object.getPrototypeOf(vu) as VUndo : null;
+      if (proto?.addToUndoStack) proto.addToUndoStack = () => {};
+      if (vu && Object.prototype.hasOwnProperty.call(vu, "addToUndoStack")) vu.addToUndoStack = () => {};
       // v0.3.21 focus the editor at startup (first mount only): back when the outline tab was the default, focus stayed on body after startup,
       // so "open and type" failed (CDP diagnosis confirmed activeElement=BODY; a delayed focus at the end of boot misses because pre
       // isn't rendered yet, only after guarantees the mount is done). Mode/language rebuilds also go through after, the flag prevents stealing focus again.
@@ -3806,7 +4204,13 @@ function vditorOptions(mode: EditorMode): VditorOptions {
         // with a startup file (double-clicking a .md) = restore the session, then append and activate the target file (changed in v0.5.1: the old v0.3.26 semantics
         // "with an argument only open that file, no session" made the first two tabs vanish when the user double-clicked a third md, a counter-intuitive report)
         vditorInited = true;
-        if (pendingFile) {
+        if (soloInstance) {
+          // solo window: just the file it was opened with (no session restore)
+          const f = pendingFile;
+          pendingFile = null;
+          if (f) void loadFile(f);
+          else openDoc(null, welcomeMd(), t("welcomeName"));
+        } else if (pendingFile) {
           const f = pendingFile;
           pendingFile = null;
           void restoreSession().finally(() => loadFile(f));
@@ -3818,11 +4222,12 @@ function vditorOptions(mode: EditorMode): VditorOptions {
       } else {
         // rebuild after a mode switch: restore the current document's content into the new editor
         const doc = activeDoc();
-        if (doc && vditor) {
+        if (doc && vditor && !doc.lazy && !doc.loading && switchApplyPending !== doc.id) {
           // after a mode/language switch destroys and rebuilds the instance, also clear the stack and set the baseline (same as switchDoc, prevents diff leaks)
           suppressInput = true;
           vditor.setValue(doc.content, true);
           suppressInput = false;
+          shownDocId = doc.id;
           snapReset(doc);
         }
         rebuildOutline();
@@ -3837,6 +4242,7 @@ function vditorOptions(mode: EditorMode): VditorOptions {
       }
       updateModeUI();
       switchInFlight = false; // rebuild complete, release the reentry lock
+      if (flashModePending) { flashModePending = false; window.setTimeout(flashModeButton, 0); }
     },
   };
 }
@@ -3863,20 +4269,59 @@ function doRedo() {
 // Switch edit mode: Vditor 3.11.2 has no runtime changeMode, the only reliable way = destroy the instance + rebuild with the target mode.
 // In IR mode tables are source (pipes), not visually editable; in WYSIWYG mode table cells can be clicked and edited,
 // and entering a table with the caret shows a toolbar: insert row above/below / insert column left/right / delete row/column / align / delete table.
-function switchMode(mode: EditorMode) {
+// ---- view-mode undo + shortcut feedback (2026-12-21) ----
+// The last mode switch can be undone with Ctrl+Z (redone with Ctrl+Y) until the document is edited.
+let modeUndo: EditorMode | null = null; // mode to go back to
+let modeRedo: EditorMode | null = null; // mode to go forward to again (after a mode undo)
+let modeStepReplay = false;             // switchMode called by the mode undo/redo itself: do not record
+let flashModePending = false;           // flash the mode button once the rebuilt toolbar is in place
+function recordModeStep(from: EditorMode, to: EditorMode): void {
+  if (from === to || modeStepReplay) return;
+  modeUndo = from; modeRedo = null;
+}
+function clearModeSteps(): void { modeUndo = null; modeRedo = null; }
+function tryModeUndo(redo: boolean): boolean {
+  if (switchInFlight) return !!(redo ? modeRedo : modeUndo); // swallow the key while rebuilding, never undo text by accident
+  const target = redo ? modeRedo : modeUndo;
+  if (!target || target === currentMode) { if (target) clearModeSteps(); return false; }
+  const from = currentMode;
+  modeStepReplay = true;
+  try { switchMode(target, true); } finally { modeStepReplay = false; }
+  if (redo) { modeRedo = null; modeUndo = from; } else { modeUndo = null; modeRedo = from; }
+  return true;
+}
+/** Brief teal pulse on the edit-mode toolbar button: a mode shortcut was received. */
+function flashModeButton(): void {
+  const b = document.querySelector<HTMLElement>('#toolbar .vditor-toolbar [data-type="edit-mode"]');
+  if (!b) return;
+  b.classList.remove("mode-flash");
+  void b.offsetWidth; // restart the animation when pressed again quickly
+  b.classList.add("mode-flash");
+  window.setTimeout(() => b.classList.remove("mode-flash"), 700);
+}
+/** Mode change from a shortcut / command: switch, then flash the mode button (also when already in that mode). */
+function switchModeFromKey(mode: EditorMode): void {
+  if (currentMode === mode || switchInFlight) { flashModeButton(); return; }
+  switchMode(mode, true);
+}
+// any edit ends the chance to undo the mode switch (Ctrl+Z is then the text undo again)
+document.addEventListener("input", (e) => { if ((e.target as Element | null)?.closest?.("#editor")) clearModeSteps(); }, true);
+
+function switchMode(mode: EditorMode, flash = false) {
   // reentry lock: between destroy → after callback vditor is mid-rebuild; repeated button clicks / hammering Ctrl+Alt+M could re-enter during
   // the vditor=null window, triggering concurrent destroy/new and causing leftover DOM, duplicate instances or lost content. Ignored while rebuilding.
   if (!vditor || currentMode === mode || switchInFlight) return;
   switchInFlight = true;
+  recordModeStep(currentMode, mode);
+  if (flash) flashModePending = true;
   // clear font-size interaction state: after a rebuild savedRange/savedTa point at destroyed old DOM, and fontInputInteracting stuck at true would freeze requirement 2 sync
   fontInputInteracting = false; savedRange = null; savedTa = null; savedStart = 0; savedEnd = 0;
   clearFontSelHl();
   // before destroying, write the current editor content back to doc (getValue empty-read guard: empty values don't overwrite)
   const cur = activeDoc();
-  if (cur) {
-    const v = mdValue();
-    if (v !== "" || cur.content === "") cur.content = v;
-  }
+  const cv = readEditorFor(cur);
+  if (cur && cv !== null) cur.content = cv;
+  shownDocId = null; // the instance is destroyed; after() puts the document back
   currentMode = mode;
   // destroy clears inline styles on the mount point (including --doc-zoom): save and restore, otherwise the zoom silently returns to 100% after switching modes
   const savedZoom = document.getElementById("editor")?.style.getPropertyValue("--doc-zoom") || "";
@@ -3888,8 +4333,8 @@ function switchMode(mode: EditorMode) {
 }
 
 function toggleSourceMode(): void {
-  if (!vditor || switchInFlight) return;
-  switchMode(currentMode === "wysiwyg" ? "ir" : "wysiwyg");
+  if (!vditor || switchInFlight) { flashModeButton(); return; }
+  switchMode(currentMode === "wysiwyg" ? "ir" : "wysiwyg", true);
 }
 
 // Update the top mode switch button text + current mode badge
@@ -3977,15 +4422,7 @@ function applyAllText() {
     const nm = b.dataset.theme as string | undefined;
     if (nm) b.textContent = t(themeNameKey(nm)); // the user: prefix returns the file name, t() falls back to it as is
   });
-  const tm = document.getElementById("tab-menu");
-  if (tm) {
-    const setTxt = (act: string, key: string) => {
-      const b = tm.querySelector(`button[data-act="${act}"]`);
-      if (b && act !== "close-selected") b.textContent = t(key); // "Close selected" carries a dynamic count, refreshed when opened
-    };
-    setTxt("close", "tabClose"); setTxt("close-others", "tabCloseOthers");
-    setTxt("close-all", "tabCloseAll"); // close-right/left text is set dynamically by openTabMenu based on tab position
-  }
+  // tab menu labels are static English in index.html (writing them here put "Close all" on top of the old image menu)
   renderRecent();
   const eh = document.getElementById("empty-hint"); if (eh) eh.textContent = t("emptyHint");
   const cmsg = document.getElementById("cc-msg"); if (cmsg) cmsg.textContent = t("closeSaveMsg");
@@ -4015,14 +4452,15 @@ function setLang(lang: Lang) {
     switchInFlight = true; // locked during the language rebuild, mutually exclusive with switchMode (released in the after callback)
     const cur = activeDoc();
     if (cur) {
-      const v = mdValue();
-      if (v !== "" || cur.content === "") cur.content = v;
+      const v = readEditorFor(cur);
+      if (v !== null) cur.content = v;
       // the welcome page (no path) updates its content with the language; user documents (with a path) keep their content
       if (!cur.path) { cur.content = welcomeMd(); cur.name = t("welcomeName"); cur.dirty = false; }
     }
     // same as switchMode: a language rebuild must also keep --doc-zoom (the real cause of the report "the text got bigger after switching language" —
     // the font size didn't change, the 80% zoom was cleared by destroy and the view went back to 100%)
     const savedZoom = document.getElementById("editor")?.style.getPropertyValue("--doc-zoom") || "";
+    shownDocId = null;
     vditor.destroy();
     vditor = null;
     vditor = new Vditor("editor", vditorOptions(currentMode));
@@ -4135,10 +4573,9 @@ function showCloseConfirm(): Promise<"save" | "discard" | "cancel"> {
 // Save a single document: save directly if it has a path, otherwise Save As; returns whether saving succeeded
 // getValue guard: empty values don't overwrite doc.content (prevents an IR-mode empty read from wiping the file)
 async function saveDoc(doc: Doc): Promise<boolean> {
-  if (vditor && activeDoc()?.id === doc.id) {
-    const v = mdValue();
-    if (v !== "" || doc.content === "") doc.content = v;
-  }
+  if (doc.lazy || doc.loading) return false; // content not read from disk yet: nothing of ours to write
+  const ev = readEditorFor(doc); // null when the editor holds another document: keep doc.content
+  if (ev !== null) doc.content = ev;
   (window as any).__sLog = (window as any).__sLog || []; // diagnostics: value and stack at save time
   if ((window as any).__sLog.length < 40)
     (window as any).__sLog.push({ v: doc.content.slice(-16), u: doc.undoStack.length, r: doc.redoStack.length });
@@ -4149,6 +4586,7 @@ async function saveDoc(doc: Doc): Promise<boolean> {
     path = sp as string;
     doc.path = path;
     doc.name = path.split(/[\\/]/).pop()!;
+    pushRecent(path);
   }
   if (doc.content === "") {
     const seq = '"';
@@ -4157,13 +4595,16 @@ async function saveDoc(doc: Doc): Promise<boolean> {
   }
   try {
     const sm = await invoke<{ mtimeMs: number; size: number }>("save_file", { path, content: doc.content });
-    doc.dirty = false;
-    doc.base = doc.content; // v0.3.21 the undo stack's clean baseline follows the save
+    markSaved(doc); // v0.3.21 the undo stack's clean baseline follows the save
     doc.bytes = utf8Bytes(doc.content); // v0.3.26 status-bar size
     // v0.5.2 external change baseline = handle metadata returned by the save: reading back by path right after the rename may get the old directory entry
     // (the old refreshMeta stored the stale value and never refreshed it — root cause of the false "modified externally" dialog after saving)
     doc.metaMtime = sm.mtimeMs;
     doc.metaSize = sm.size;
+    // refresh the tab's unsaved mark and the title: without this Ctrl+S wrote the file but the tab kept its red "unsaved" X,
+    // which looked like the save had failed (users fell back to Save As + overwrite)
+    renderTabs();
+    updateTitle();
     if (activeDoc()?.id === doc.id) scheduleOutline();
     scheduleSessionSave();
     return true;
@@ -4195,10 +4636,9 @@ async function pickSaveAsPath(doc: Doc): Promise<string | null> {
   return sp ? (sp as string) : null;
 }
 async function saveDocAs(doc: Doc): Promise<boolean> {
-  if (vditor && activeDoc()?.id === doc.id) {
-    const v = mdValue();
-    if (v !== "" || doc.content === "") doc.content = v; // same guard as saveDoc: empty values don't overwrite
-  }
+  if (doc.lazy || doc.loading) return false; // content not read from disk yet
+  const ev = readEditorFor(doc); // same guard as saveDoc
+  if (ev !== null) doc.content = ev;
   const path = await pickSaveAsPath(doc);
   if (!path) return false; // user cancelled
   // extensions other than .md: call the export function for that extension with the chosen path (same semantics as Typora's "Save As" type choice;
@@ -4221,8 +4661,7 @@ async function saveDocAs(doc: Doc): Promise<boolean> {
     const sm = await invoke<{ mtimeMs: number; size: number }>("save_file", { path, content: doc.content });
     doc.path = path;
     doc.name = path.split(/[\\/]/).pop()!;
-    doc.dirty = false;
-    doc.base = doc.content; // the undo stack's clean baseline follows (same as saveDoc)
+    markSaved(doc); // the undo stack's clean baseline follows (same as saveDoc)
     doc.encoding = "UTF-8"; // always written as UTF-8 without BOM (same as manual save)
     doc.bytes = utf8Bytes(doc.content);
     doc.metaMtime = sm.mtimeMs; doc.metaSize = sm.size; // v0.5.2 external change baseline = handle metadata returned by the save (same as saveDoc)
@@ -4260,20 +4699,21 @@ async function autosaveDirty(): Promise<void> {
   if (a?.path) {
     if (a.large) { flushValueSync(a); } // v0.3.25 large document: only read when something is pending (idle reading costs nothing on the 30s tick)
     else {
-      const v = mdValue();
-      if ((v !== "" || a.content === "") && v !== a.content) { a.content = v; a.dirty = true; }
+      const v = readEditorFor(a);
+      if (v !== null && v !== a.content) { a.content = v; a.dirty = differsFromDisk(a, v); }
     }
   }
   for (const doc of docs) {
     if (!doc.dirty || !doc.path) continue;
+    if (doc.lazy || doc.loading) continue;
     if (activeDoc()?.id === doc.id && !doc.large) { // v0.3.25 large documents just read the true value in flushValueSync above, don't pay 465ms twice
-      const v = mdValue();
-      if (v !== "" || doc.content === "") doc.content = v; // guard: empty values don't overwrite (same as saveDoc)
+      const v = readEditorFor(doc);
+      if (v !== null) doc.content = v;
     }
     if (doc.content === "") continue;
     try {
       const sm = await invoke<{ mtimeMs: number; size: number }>("save_file", { path: doc.path, content: doc.content });
-      doc.dirty = false;
+      markSaved(doc); // autosave writes the disk too: the clean baseline must follow, or undoing back to the disk text stays red
       doc.encoding = "UTF-8"; // always written as UTF-8 without BOM (same as manual save)
       doc.metaMtime = sm.mtimeMs; doc.metaSize = sm.size; // v0.5.2 external change baseline = handle metadata returned by the save (same as saveDoc)
       doc.bytes = utf8Bytes(doc.content);
@@ -4426,6 +4866,363 @@ function typewriterScroll() {
   const target = sc.clientHeight * 0.4;
   const delta = cur - target;
   if (Math.abs(delta) > 28) sc.scrollTo({ top: sc.scrollTop + delta, behavior: reducedMotion() ? "auto" : "smooth" });
+}
+
+// Typing follows the caret: Enter on the last visible line (or typing past the bottom edge) used to leave the new line
+// below the viewport, so the user had to drag the scrollbar down to keep typing. After every edit / caret key the caret is
+// kept at least ~3 lines inside the editor viewport. Only scrolls when the caret is actually near or past an edge.
+function caretRect(): DOMRect | null {
+  const sel = getSelection();
+  const root = editorRootEl();
+  if (!sel || sel.rangeCount === 0 || !root || !root.contains(sel.anchorNode ?? null)) return null;
+  const range = sel.getRangeAt(0).cloneRange();
+  range.collapse(false);
+  let r = range.getBoundingClientRect();
+  if (r.height === 0) {
+    // an empty new line (<p><br></p>) has no caret rect: use its block instead
+    const n = sel.focusNode;
+    const el = n ? (n.nodeType === 1 ? (n as HTMLElement) : n.parentElement) : null;
+    r = el ? el.getBoundingClientRect() : r;
+    if (r.height > 120) return null; // whole-block rect of a big block: no reliable caret position
+  }
+  return r.height > 0 ? r : null;
+}
+function followCaret(): void {
+  const r = caretRect();
+  const sc = editorScrollEl();
+  if (!r || !sc) return;
+  const box = sc.getBoundingClientRect();
+  const margin = Math.min(84, sc.clientHeight * 0.2);
+  if (r.bottom > box.bottom - margin) sc.scrollTop += r.bottom - (box.bottom - margin);
+  else if (r.top < box.top + 8) sc.scrollTop -= (box.top + margin) - r.top;
+}
+function bindTypingCaretFollow() {
+  let raf = 0;
+  const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; followCaret(); }); };
+  document.addEventListener("input", (e) => { if ((e.target as Element | null)?.closest?.("#editor")) schedule(); }, true);
+  document.addEventListener("keyup", (e) => {
+    if (!(e.target as Element | null)?.closest?.("#editor")) return;
+    if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "PageDown" || e.key === "PageUp" || e.key === "Backspace" || e.key === "Delete") schedule();
+  }, true);
+}
+
+// ---- Ctrl+Click opens links ----
+// Works in every mode: rendered links (<a href>) in WYSIWYG / preview, and bare URLs or [text](url) source in
+// Instant Rendering / split view (found from the text under the pointer). Web/mail links open in the default browser;
+// relative or absolute paths to Markdown files open in a tab, other files open with their default program.
+/** Where Ctrl+click never finds a link: code of any kind. */
+const LINK_FREE_ZONES = "code, pre:not(.vditor-reset), kbd, samp, [data-type='code-block'], [data-type='inline-code'], [data-type='html-block'], [data-type='html-inline'], .vditor-ir__marker--pre, .vditor-wysiwyg__pre";
+// ---- link risk (network policy: opening links in the default browser is allowed, but anything that can run code is flagged) ----
+const RUNNABLE_EXT = /\.(exe|msi|msix|msixbundle|appx|appxbundle|appinstaller|bat|cmd|com|scr|pif|cpl|msc|ps1|psm1|psd1|ps1xml|vbs|vbe|js|jse|mjs|wsf|wsh|wsc|hta|jar|lnk|url|reg|inf|dll|sys|ocx|sh|bash|zsh|ksh|csh|fish|command|py|pyw|pyz|rb|pl|php|lua|tcl|iso|img|vhd|vhdx|appref-ms|application|gadget|settingcontent-ms|library-ms|search-ms|apk|dmg|pkg|deb|rpm|run|bin|appimage|xll|xlam|docm|xlsm|pptm|one|chm|scf)$/i;
+const SAFE_VIEW_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|avif|tiff?|pdf|txt|csv|md|markdown|mp3|mp4|wav|ogg|webm|mov|m4a|flac)$/i;
+interface LinkRisk { level: "low" | "medium" | "high"; reasons: string[] }
+function webLinkRisk(href: string): LinkRisk {
+  const reasons: string[] = [];
+  let level: LinkRisk["level"] = "low";
+  const raise = (l: LinkRisk["level"], why: string) => { reasons.push(why); if (l === "high" || (l === "medium" && level === "low")) level = l; };
+  let u: URL | null = null;
+  try { u = new URL(href); } catch { raise("high", "The address is malformed."); return { level, reasons }; }
+  if (u.protocol === "mailto:") return { level, reasons };
+  const path = decodeURIComponent(u.pathname).toLowerCase();
+  if (RUNNABLE_EXT.test(path)) raise("high", `It downloads a program or script (${path.split(".").pop()}). Running it gives it full control of your account.`);
+  if (/[?&](download|dl|file)=/i.test(u.search) && !SAFE_VIEW_EXT.test(path)) raise("medium", "It looks like a file download.");
+  if (u.protocol === "http:") raise("medium", "Not encrypted (http): the page can be altered on the way.");
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(u.hostname) || u.hostname.includes(":")) raise("medium", "It points to a raw IP address instead of a named site.");
+  if (/(^|\.)xn--/i.test(u.hostname)) raise("medium", "The site name uses look-alike (punycode) characters.");
+  if (u.username || u.password) raise("high", "The address hides a different site behind a user name (user@host trick).");
+  return { level, reasons };
+}
+function localFileRisk(path: string): LinkRisk {
+  if (RUNNABLE_EXT.test(path)) return { level: "high", reasons: ["It is a program or script. Mdaddy never runs files from a document; you can only show it in its folder."] };
+  if (SAFE_VIEW_EXT.test(path)) return { level: "low", reasons: [] };
+  return { level: "medium", reasons: ["It opens in whatever program Windows has for this file type."] };
+}
+/** Risk prompt (in-app, so it is always visible and styled by level). Resolves to the chosen action. */
+function confirmRiskyLink(target: string, risk: LinkRisk, actions: { id: string; label: string }[]): Promise<string> {
+  return new Promise((resolve) => {
+    const mask = document.createElement("div");
+    mask.className = "modal-mask link-risk-mask";
+    const box = document.createElement("div");
+    box.className = `modal link-risk-modal risk-${risk.level}`;
+    box.setAttribute("role", "alertdialog");
+    box.setAttribute("aria-modal", "true");
+    const badge = document.createElement("div");
+    badge.className = "link-risk-badge";
+    badge.textContent = risk.level === "high" ? "HIGH RISK" : risk.level === "medium" ? "MEDIUM RISK" : "LOW RISK";
+    const h = document.createElement("h2");
+    h.textContent = "This link needs a second look";
+    const where = document.createElement("code");
+    where.className = "link-risk-target";
+    where.textContent = target;
+    const ul = document.createElement("ul");
+    for (const r of risk.reasons) { const li = document.createElement("li"); li.textContent = r; ul.append(li); }
+    const btns = document.createElement("div");
+    btns.className = "modal-btns";
+    const done = (id: string) => { mask.remove(); resolve(id); };
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "primary";
+    cancel.textContent = "Cancel";
+    cancel.dataset.action = "cancel";
+    cancel.addEventListener("click", () => done("cancel"));
+    btns.append(cancel);
+    for (const a of actions) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = a.label;
+      b.dataset.action = a.id;
+      if (risk.level === "high") b.classList.add("danger");
+      b.addEventListener("click", () => done(a.id));
+      btns.append(b);
+    }
+    box.append(badge, h, where, ul, btns);
+    mask.append(box);
+    mask.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done("cancel"); } });
+    document.body.append(mask);
+    cancel.focus(); // Enter = Cancel: never one keystroke away from opening a risky link
+  });
+}
+const URL_RE = /(?:https?:\/\/|mailto:|www\.)[^\s<>()\[\]"'`]+[^\s<>()\[\]"'`.,;:!?]/gi;
+function urlAtPoint(x: number, y: number): string | null {
+  const range = (document as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null }).caretRangeFromPoint?.(x, y);
+  const node = range?.startContainer;
+  if (!range || !node || node.nodeType !== 3) return null;
+  // SECURITY: text inside code (inline code, code blocks, their source copies) is never a link. A shell line such as
+  // `curl https://x/install.sh | sh` used to have its URL picked out and opened.
+  if (node.parentElement?.closest(LINK_FREE_ZONES)) return null;
+  const text = node.textContent || "";
+  const at = range.startOffset;
+  for (const m of text.matchAll(URL_RE)) {
+    if (m.index !== undefined && at >= m.index && at <= m.index + m[0].length) return m[0];
+  }
+  // IR mode keeps the URL of [text](url) in a sibling marker span: look at the link's own parts
+  const link = node.parentElement?.closest(".vditor-ir__node[data-type='a'], [data-type='a']");
+  const urlPart = link?.querySelector(".vditor-ir__link");
+  return urlPart?.textContent?.trim() || null;
+}
+/** Ctrl+Shift+click: the link opens behind Mdaddy. The browser activates its own window as it starts, so Mdaddy is held
+ *  topmost for a moment and takes focus back; dropping topmost leaves it above every normal window (HWND_NOTOPMOST). */
+async function keepMdaddyInFront(): Promise<void> {
+  const w = getCurrentWindow();
+  try {
+    await w.setAlwaysOnTop(true);
+    for (const ms of [150, 450, 900]) {
+      await new Promise((r) => window.setTimeout(r, ms));
+      await w.setFocus().catch(() => {});
+    }
+  } catch { /* focus APIs unavailable: the link still opened */ }
+  finally { await w.setAlwaysOnTop(false).catch(() => {}); }
+}
+/** Every OS hand-off from a document link goes through here. Test switch __mdOpenerDry (read-only hooks, like __mdCmdDry):
+ *  record the call in __mdOpened instead of reaching the browser / Explorer, so link tests never open anything for real. */
+async function linkOpen(kind: "open_url" | "open_path" | "reveal", target: string): Promise<void> {
+  const w = window as unknown as { __mdOpenerDry?: boolean; __mdOpened?: [string, string][] };
+  if (w.__mdOpenerDry) { (w.__mdOpened ||= []).push([kind, target]); return; }
+  if (kind === "open_url") await openUrl(target);
+  else if (kind === "open_path") await openPath(target);
+  else await revealItemInDir(target);
+}
+async function openLinkTarget(raw: string, background = false): Promise<void> {
+  let href = raw.trim().replace(/^<|>$/g, "");
+  if (/^www\./i.test(href)) href = "https://" + href;
+  const external = async (run: () => Promise<void>): Promise<void> => {
+    const hold = background ? keepMdaddyInFront() : null;
+    await run();
+    await hold;
+  };
+  if (/^(https?:|mailto:)/i.test(href)) {
+    const risk = webLinkRisk(href);
+    if (risk.level !== "low" && (await confirmRiskyLink(href, risk, [{ id: "open", label: "Open in browser anyway" }])) !== "open") return;
+    await external(() => linkOpen("open_url", href));
+    return;
+  }
+  // SECURITY: every other scheme (file:, ms-msdt:, search-ms:, ms-officecmd:, javascript:, …) hands the target to a Windows
+  // protocol handler, a known code-execution route. Only web and mail links leave Mdaddy.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[a-z]:[\\/]/i.test(href)) {
+    showToast(`Blocked a "${href.split(":")[0]}:" link. Mdaddy only opens web (http/https) and mail links.`, "danger");
+    return;
+  }
+  try { href = decodeURI(href.split("#")[0]); } catch { href = href.split("#")[0]; }
+  if (!href) return;
+  const base = activeDoc()?.path?.replace(/[\\/][^\\/]*$/, "");
+  const full = /^([a-z]:[\\/]|\\\\|\/)/i.test(href) || !base ? href : `${base}\\${href.replace(/\//g, "\\")}`;
+  if (/\.(md|markdown|txt)$/i.test(full)) {
+    const prev = activeId;
+    await loadFile(full);
+    // background: the file opens as a tab, the current document stays in view
+    if (background && prev && activeId !== prev && docs.some((d) => d.id === prev)) switchDoc(prev);
+    return;
+  }
+  // SECURITY: a document link to a local file used to open it with its default program, so [notes](setup.bat) ran the script.
+  // Programs/scripts are never opened, only shown in their folder; unknown types ask first.
+  const risk = localFileRisk(full);
+  if (risk.level === "high") {
+    if ((await confirmRiskyLink(full, risk, [{ id: "reveal", label: "Show in folder" }])) === "reveal") await linkOpen("reveal", full).catch((err) => showToast("Could not show the file: " + err, "danger"));
+    return;
+  }
+  if (risk.level === "medium") {
+    const pick = await confirmRiskyLink(full, risk, [{ id: "reveal", label: "Show in folder" }, { id: "open", label: "Open anyway" }]);
+    if (pick === "reveal") { await linkOpen("reveal", full).catch((err) => showToast("Could not show the file: " + err, "danger")); return; }
+    if (pick !== "open") return;
+  }
+  await external(() => linkOpen("open_path", full));
+}
+(window as any).__mdLinkRisk = (h: string) => (/^(https?:|mailto:)/i.test(h) ? webLinkRisk(h) : localFileRisk(h)); // read-only test hook
+function bindCtrlClickLinks(): void {
+  const setCtrl = (on: boolean) => document.body.classList.toggle("ctrl-down", on);
+  window.addEventListener("keydown", (e) => setCtrl(e.ctrlKey || e.metaKey), true);
+  window.addEventListener("keyup", (e) => setCtrl(e.ctrlKey || e.metaKey), true);
+  window.addEventListener("blur", () => setCtrl(false));
+  const target = (e: MouseEvent): string | null => {
+    const el = e.target as Element | null;
+    if (!el?.closest?.("#editor")) return null;
+    const a = el.closest<HTMLAnchorElement>("a[href]");
+    if (a && !a.closest(LINK_FREE_ZONES)) return a.getAttribute("href");
+    if (el.closest(LINK_FREE_ZONES)) return null;
+    return urlAtPoint(e.clientX, e.clientY);
+  };
+  // the mousedown is swallowed too, so Vditor neither moves the caret into the link nor opens its link popover
+  document.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || !(e.ctrlKey || e.metaKey) || !target(e)) return;
+    e.preventDefault(); e.stopPropagation();
+  }, true);
+  document.addEventListener("click", (e) => {
+    if (e.button !== 0 || !(e.ctrlKey || e.metaKey)) return;
+    const href = target(e);
+    if (!href) return;
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    // Ctrl+Shift+click = open in the background, Mdaddy stays in view
+    openLinkTarget(href, e.shiftKey).catch((err) => showToast("Could not open link: " + err, "danger"));
+  }, true);
+  // a plain click on a rendered link must never navigate the app window itself
+  document.addEventListener("click", (e) => {
+    const a = (e.target as Element | null)?.closest?.("#editor a[href]");
+    if (a && !(e.ctrlKey || e.metaKey)) e.preventDefault();
+  });
+}
+
+// ---- Split view (source | preview) scroll sync ----
+// Vditor syncs the two panes by one overall height ratio, so they drift apart further down (code blocks, tables and
+// images have very different heights in the two panes). Here both panes are matched block by block (the source pane
+// and the preview have one top-level element per Markdown block) with linear interpolation inside each block; when the
+// block counts differ, headings are the anchors. Scrolling either pane drives the other; typing or selecting in the
+// source aligns the caret's block in the preview to the same height on screen.
+let svAnchorCache: { sv: number[]; pv: number[] } | null = null;
+let svScrollSource: "sv" | "pv" | null = null;
+function svPanes(): { sv: HTMLElement; pv: HTMLElement; pvRoot: HTMLElement } | null {
+  if (currentMode !== "sv") return null;
+  const sv = document.querySelector<HTMLElement>("#editor .vditor-sv");
+  const pv = document.querySelector<HTMLElement>("#editor .vditor-preview");
+  const pvRoot = pv?.querySelector<HTMLElement>(".vditor-reset");
+  if (!sv || !pv || !pvRoot || pv.style.display === "none" || getComputedStyle(pv).display === "none") return null;
+  return { sv, pv, pvRoot };
+}
+function svAnchors(): { sv: number[]; pv: number[] } | null {
+  const panes = svPanes();
+  if (!panes) return null;
+  if (svAnchorCache) return svAnchorCache;
+  const { sv, pv, pvRoot } = panes;
+  let a = Array.from(sv.children) as HTMLElement[];
+  let b = Array.from(pvRoot.children) as HTMLElement[];
+  if (a.length !== b.length) {
+    a = a.filter((el) => /^#{1,6}\s/.test(el.textContent || ""));
+    b = b.filter((el) => /^H[1-6]$/.test(el.tagName));
+    const n = Math.min(a.length, b.length);
+    a = a.slice(0, n); b = b.slice(0, n);
+  }
+  const svTop = sv.getBoundingClientRect().top - sv.scrollTop;
+  const pvTop = pv.getBoundingClientRect().top - pv.scrollTop;
+  const xs = [0], ys = [0];
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i].getBoundingClientRect().top - svTop;
+    const y = b[i].getBoundingClientRect().top - pvTop;
+    if (x > xs[xs.length - 1] && y >= ys[ys.length - 1]) { xs.push(x); ys.push(y); } // keep the map monotonic
+  }
+  xs.push(Math.max(sv.scrollHeight, xs[xs.length - 1] + 1));
+  ys.push(Math.max(pv.scrollHeight, ys[ys.length - 1]));
+  svAnchorCache = { sv: xs, pv: ys };
+  return svAnchorCache;
+}
+function svInterp(from: number[], to: number[], v: number): number {
+  let lo = 0, hi = from.length - 1;
+  if (v <= from[0]) return to[0];
+  if (v >= from[hi]) return to[hi];
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (from[mid] <= v) lo = mid; else hi = mid; }
+  const span = from[hi] - from[lo];
+  return to[lo] + (span > 0 ? (v - from[lo]) / span : 0) * (to[hi] - to[lo]);
+}
+function svSyncFrom(source: "sv" | "pv"): void {
+  const panes = svPanes();
+  const m = svAnchors();
+  if (!panes || !m) return;
+  const { sv, pv } = panes;
+  if (source === "sv") pv.scrollTop = Math.round(svInterp(m.sv, m.pv, sv.scrollTop));
+  else sv.scrollTop = Math.round(svInterp(m.pv, m.sv, pv.scrollTop));
+}
+/** Align the preview so the caret's position sits at the same screen height in both panes. */
+function svSyncCaret(): void {
+  const panes = svPanes();
+  const sel = getSelection();
+  if (!panes || !sel || sel.rangeCount === 0 || !panes.sv.contains(sel.focusNode)) return;
+  const m = svAnchors();
+  if (!m) return;
+  const { sv, pv } = panes;
+  const range = document.createRange();
+  range.setStart(sel.focusNode!, sel.focusOffset);
+  let r = range.getBoundingClientRect();
+  if (r.height === 0) { const el = sel.focusNode!.nodeType === 1 ? sel.focusNode as HTMLElement : sel.focusNode!.parentElement; if (el) r = el.getBoundingClientRect(); }
+  if (r.height === 0) return;
+  const svBox = sv.getBoundingClientRect();
+  const onScreen = r.top - svBox.top;
+  if (onScreen < 0 || onScreen > sv.clientHeight) return; // caret off screen: the scroll sync owns the panes
+  const content = onScreen + sv.scrollTop;
+  pv.scrollTop = Math.round(svInterp(m.sv, m.pv, content) - onScreen);
+}
+function bindSplitViewSync(): void {
+  let raf = 0;
+  let caretTimer = 0;
+  const later = (fn: () => void) => { cancelAnimationFrame(raf); raf = requestAnimationFrame(fn); };
+  const paneOf = (t: EventTarget | null): "sv" | "pv" | null => {
+    const el = t as Element | null;
+    if (!el?.closest) return null;
+    if (el.closest("#editor .vditor-sv")) return "sv";
+    if (el.closest("#editor .vditor-preview")) return "pv";
+    return null;
+  };
+  // whoever the user is touching drives the sync (prevents the two programmatic scrolls from feeding back)
+  const mark = (e: Event) => { const p = paneOf(e.target); if (p) svScrollSource = p; };
+  document.addEventListener("wheel", mark, { capture: true, passive: true });
+  document.addEventListener("pointerdown", mark, true);
+  document.addEventListener("keydown", mark, true);
+  // capture on document runs before Vditor's own ratio sync on the element; the rAF runs after it, before paint
+  document.addEventListener("scroll", (e) => {
+    const p = paneOf(e.target);
+    if (!p) return;
+    // Vditor's ratio sync listens on the source pane itself: stop the event before it gets there (it would drag the
+    // preview back to the drifting ratio position, also while the preview is the pane being scrolled)
+    if (e.target === document.querySelector("#editor .vditor-sv")) e.stopPropagation();
+    if (p !== (svScrollSource || "sv")) return;
+    later(() => svSyncFrom(p));
+  }, true);
+  const editor = document.getElementById("editor");
+  if (editor) {
+    new MutationObserver(() => {
+      svAnchorCache = null;
+      if (currentMode !== "sv") return;
+      window.clearTimeout(caretTimer);
+      caretTimer = window.setTimeout(() => {
+        const panes = svPanes();
+        const sel = getSelection();
+        if (panes && sel && panes.sv.contains(sel.focusNode)) svSyncCaret(); else svSyncFrom("sv");
+      }, 60);
+    }).observe(editor, { childList: true, subtree: true, characterData: true });
+  }
+  window.addEventListener("resize", () => { svAnchorCache = null; });
+  document.addEventListener("selectionchange", () => {
+    if (currentMode !== "sv") return;
+    window.clearTimeout(caretTimer);
+    caretTimer = window.setTimeout(svSyncCaret, 30);
+  });
 }
 
 function bindPasteCaretFollow() {
@@ -4624,7 +5421,7 @@ function replaceCurrent() {
 // Scope note: the find highlight counts rendered text, replace all works on the source — counts can differ for matches across syntax markup,
 // they agree for plain content (Typora's replace all is also source-level).
 function replaceAllMatches() {
-  if (!vditor) return;
+  if (!vditor || !activeDoc() || shownDocId !== activeId) return;
   const q = (document.getElementById("find-input") as HTMLInputElement).value;
   if (!q) return;
   const repRaw = (document.getElementById("replace-input") as HTMLInputElement).value;
@@ -4644,7 +5441,7 @@ function replaceAllMatches() {
   const doc0 = activeDoc();
   if (doc0) {
     doc0.undoStack.push(src);
-    if (doc0.undoStack.length > 100) doc0.undoStack.shift();
+    trimUndo(doc0);
     doc0.redoStack.length = 0; // a new edit invalidates the redo branch
   }
   suppressInput = true;
@@ -5419,11 +6216,13 @@ function bindHistory(): void {
   document.getElementById("hist-restore")!.addEventListener("click", async () => {
     if (!histSelected || !vditor) return;
     const doc = activeDoc();
+    if (!doc || doc.lazy || doc.loading) return;
     try {
       const content = await invoke<string>("read_version", { file: histSelected });
       suppressInput = true;
       vditor.setValue(content, true);
       suppressInput = false;
+      shownDocId = doc.id;
       if (doc) { doc.content = content; doc.dirty = true; updateTitle(); scheduleOutline(); }
       (document.getElementById("history-modal") as HTMLElement).hidden = true;
       showToast(t("histRestored"), "success");
@@ -6009,6 +6808,15 @@ async function boot() {
     if (pl === "en") currentLang = pl;
   }
   try {
+    const flags = await invoke<{ solo: boolean; pos: [number, number] | null }>("instance_flags");
+    soloInstance = !!flags.solo;
+    if (flags.pos) { // torn-off tab: put the new window where the tab was dropped (tab bar under the pointer)
+      void getCurrentWindow().setPosition(new PhysicalPosition(Math.max(0, flags.pos[0] - 160), Math.max(0, flags.pos[1] - 60))).catch(() => {});
+    }
+  } catch {
+    // ignored outside tauri
+  }
+  try {
     const sf = await invoke<string | null>("get_startup_file");
     if (sf) pendingFile = sf;
   } catch {
@@ -6158,9 +6966,12 @@ async function boot() {
     const DRAG_PDF_MAX = 5 * 1024 * 1024; // bytes over IPC, limited to 5MB; for larger files use the Open button
     window.addEventListener("dragover", (e) => {
       e.preventDefault(); // without this drop never fires
+      // a tab from another Mdaddy window = "move" (its window then closes the tab); our own tab over our own window = no-op
+      if (e.dataTransfer && e.dataTransfer.types.includes(TAB_MIME)) e.dataTransfer.dropEffect = draggingTabId ? "none" : "move";
     });
     window.addEventListener("drop", async (e) => {
       e.preventDefault();
+      if (acceptTabDrop(e)) return;
       const f = e.dataTransfer?.files?.[0];
       if (!f) return;
       if (/\.pdf$/i.test(f.name)) {
@@ -6221,7 +7032,7 @@ async function boot() {
     }
     try {
       const sm = await invoke<{ mtimeMs: number; size: number }>("save_file", { path, content: doc.content });
-      doc.dirty = false;
+      markSaved(doc);
       doc.encoding = "UTF-8"; // always written as UTF-8 without BOM, refresh the marker so it doesn't contradict the original encoding
       doc.metaMtime = sm.mtimeMs; doc.metaSize = sm.size; // v0.5.2 external change baseline (same as saveDoc)
       updateTitle();
@@ -6238,20 +7049,12 @@ async function boot() {
   // the old buttons were retired as hidden #legacy-btns anchors (bindings untouched), same zero-duplication principle as the command palette
   bindFileViewMenus();
 
-  // Ctrl+S save (standard in editors; previously only the save button + 30s autosave, a gap found in real user testing)
-  // Ctrl+Shift+S Save As (v0.4.11, same as Word/Typora)
-  window.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "s" || e.key === "S")) {
-      e.preventDefault();
-      const doc = activeDoc();
-      if (!doc) return;
-      if (e.shiftKey) void saveDocAs(doc);
-      else void saveDoc(doc);
-    }
-  });
-
+  // Ctrl+S / Ctrl+Shift+S live in the command registry (file.save / file.saveAs) so they can be rebound.
   startAutosave();
   bindPasteCaretFollow();
+  bindTypingCaretFollow();
+  bindSplitViewSync();
+  bindCtrlClickLinks();
   bindFindBar();
   bindHistory(); // v0.3.11 version history (toolbar 🕘 button)
   initOutlineResize(); // v0.3.12 outline sidebar resizing (Word-style edge drag + persistence)
@@ -6367,6 +7170,36 @@ async function toggleOsFullscreen(force?: boolean): Promise<void> {
   const on = force ?? !(await w.isFullscreen());
   await w.setFullscreen(on);
   document.body.classList.toggle("os-fullscreen", on);
+  updateReaderModeIcon();
+}
+// Plain F toggles full screen (F11 also does, always). Only when the keystroke is not typing: the caret is not in the
+// document, an input or any editable field, and no dialog/menu is open. A DOM keydown = only while Mdaddy has focus.
+function isTypingTarget(el: Element | null): boolean {
+  if (!el || el === document.body) return false;
+  if ((el as HTMLElement).isContentEditable) {
+    // the editor root may keep focus while hidden (reader mode / preview): only count it when it is visible
+    const r = (el as HTMLElement).getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+  }
+  return /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+}
+window.addEventListener("keydown", (e) => {
+  if (e.code !== "KeyF" || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.repeat || e.isComposing) return;
+  if (isTypingTarget(document.activeElement)) return;
+  if (document.querySelector(".modal-mask:not([hidden]), #brand-menu:not([hidden]), #tab-menu:not([hidden])")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  void toggleOsFullscreen();
+}, true);
+/** Vditor puts its fullscreen class on the mount element (#editor) itself, not on a descendant. */
+function readerModeOn(): boolean {
+  return !!document.querySelector("#editor.vditor--fullscreen, #editor .vditor--fullscreen");
+}
+/** Leave whichever view mode is showing: reader mode first, then OS full screen. */
+function exitViewMode(): boolean {
+  if (readerModeOn()) { toggleReaderMode(); return true; }
+  if (document.body.classList.contains("os-fullscreen")) { void toggleOsFullscreen(false); return true; }
+  return false;
 }
 
 /** Reader mode = Vditor's full-window editor (toolbar and app chrome hidden). */
@@ -6391,13 +7224,35 @@ function styleToolbarGlyphs(): void {
 }
 
 function updateReaderModeIcon(): void {
-  const full = !!document.querySelector("#editor .vditor--fullscreen");
+  const full = readerModeOn();
   const img = document.querySelector<HTMLImageElement>("#btn-reader-toggle img");
   const button = document.getElementById("btn-reader-toggle");
+  const exitDot = document.getElementById("reader-exit-dot");
   if (img) img.src = full ? APP_ASSETS.editMode : APP_ASSETS.readerMode;
   if (button) {
     button.title = full ? "Return to editing" : "Reader mode";
+    button.dataset.tip = button.title;
     button.setAttribute("aria-label", button.title);
+  }
+  if (!exitDot) return;
+  const osFull = document.body.classList.contains("os-fullscreen");
+  exitDot.hidden = !full && !osFull;
+  const tip = full ? "Exit reader mode (Esc)" : "Exit full screen (Esc)";
+  exitDot.dataset.cmd = full ? "view.reader" : "view.fullscreen";
+  exitDot.dataset.tip = tip;
+  exitDot.setAttribute("aria-label", tip);
+  if (exitDot.hidden) return;
+  const readerRect = button?.getBoundingClientRect();
+  if (readerRect && readerRect.width > 0 && readerRect.height > 0) {
+    // Pin the tiny escape control to the reader button's corner. That toolbar is
+    // behind Vditor's fullscreen layer, so the floating control remains clickable.
+    exitDot.style.left = `${Math.round(readerRect.right - 5)}px`;
+    exitDot.style.top = `${Math.round(readerRect.top - 5)}px`;
+    exitDot.style.right = "auto";
+  } else {
+    exitDot.style.left = "auto";
+    exitDot.style.right = "10px";
+    exitDot.style.top = "10px";
   }
 }
 
@@ -6407,12 +7262,192 @@ function clickTool(type: string): void {
   b.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
 }
 
+// ---- Heading changes ----
+// Vditor's Headings button *removes* the heading when the caret is already inside one, instead of opening the level menu
+// (user report: select a Heading 2, pick Heading 5 -> the line became plain text). Vditor also collapses the selection to a
+// caret when it rewrites the block. Both are handled here: the menu always opens, any level replaces any other level, and the
+// selected text stays selected afterwards (by character offsets inside the block, which the tag swap does not change).
+interface HeadingSel { index: number; start: number; end: number }
+let headingRemoveWanted = false;
+
+function editorRootEl(): HTMLElement | null {
+  return document.querySelector<HTMLElement>("#editor .vditor-wysiwyg pre.vditor-reset, #editor .vditor-ir pre.vditor-reset");
+}
+function editorBlockAt(node: Node | null, root: HTMLElement): HTMLElement | null {
+  let el: HTMLElement | null = node ? (node.nodeType === 1 ? (node as HTMLElement) : node.parentElement) : null;
+  while (el && el.parentElement && el.parentElement !== root) el = el.parentElement;
+  return el && el.parentElement === root ? el : null;
+}
+function captureHeadingSel(): HeadingSel | null {
+  const root = editorRootEl();
+  if (!root || currentMode !== "wysiwyg") return null;
+  const s = getSelection();
+  let range: Range | null = s && s.rangeCount && root.contains(s.getRangeAt(0).startContainer) ? s.getRangeAt(0) : null;
+  if (!range) range = (vditor as unknown as { vditor?: { wysiwyg?: { range?: Range } } })?.vditor?.wysiwyg?.range || null;
+  if (!range || !root.contains(range.startContainer)) return null;
+  const block = editorBlockAt(range.startContainer, root);
+  if (!block) return null;
+  const offset = (node: Node, off: number) => { const r = document.createRange(); r.setStart(block, 0); r.setEnd(node, off); return r.toString().length; };
+  const start = offset(range.startContainer, range.startOffset);
+  const end = block.contains(range.endContainer) ? offset(range.endContainer, range.endOffset) : (block.textContent || "").length;
+  return { index: Array.prototype.indexOf.call(root.children, block), start, end };
+}
+function restoreHeadingSel(h: HeadingSel): void {
+  const root = editorRootEl();
+  const block = root?.children[h.index] as HTMLElement | undefined;
+  if (!root || !block) return;
+  const point = (n: number): [Node, number] => {
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    let last: Text | null = null;
+    for (let tn = walker.nextNode() as Text | null; tn; tn = walker.nextNode() as Text | null) {
+      if (n <= tn.length) return [tn, n];
+      n -= tn.length;
+      last = tn;
+    }
+    return last ? [last, last.length] : [block, block.childNodes.length];
+  };
+  const r = document.createRange();
+  const [sn, so] = point(h.start);
+  const [en, eo] = point(Math.max(h.start, h.end));
+  r.setStart(sn, so);
+  r.setEnd(en, eo);
+  root.focus({ preventScroll: true });
+  const sel = getSelection();
+  sel?.removeAllRanges();
+  sel?.addRange(r);
+  const inner = (vditor as unknown as { vditor?: { wysiwyg?: { range?: Range } } })?.vditor?.wysiwyg;
+  if (inner) inner.range = r.cloneRange();
+}
+function afterHeadingChange(h: HeadingSel | null): void {
+  if (h) window.setTimeout(() => restoreHeadingSel(h), 0);
+}
+
+/** The editor library labels its heading and mode menus with its own Mac-style hotkeys (Alt+Ctrl+1..9), which are not
+ *  Mdaddy's bindings (Ctrl+Alt+1..4 are themes). Rewrite the labels from the live command registry so they never lie. */
+function relabelToolbarMenus(): void {
+  const label = (el: HTMLElement, text: string, id: string) => {
+    const k = keyFor(id);
+    el.textContent = k ? `${text} <${k}>` : text;
+  };
+  for (let i = 1; i <= 6; i++) {
+    document.querySelectorAll<HTMLElement>(`#toolbar .vditor-toolbar .vditor-hint button[data-tag="h${i}"]`).forEach((b) => label(b, `Heading ${i}`, `fmt.h${i}`));
+  }
+  const modes: [string, string, string][] = [["wysiwyg", "WYSIWYG", "view.modeWysiwyg"], ["ir", "Instant rendering", "view.modeIr"], ["sv", "Split view", "view.modeSv"]];
+  for (const [mode, text, id] of modes) {
+    document.querySelectorAll<HTMLElement>(`#toolbar .vditor-toolbar button[data-mode="${mode}"]`).forEach((b) => label(b, text, id));
+  }
+}
+onKeysChanged(relabelToolbarMenus);
+/** Heading level (1-6) of the block holding the caret / selection, 0 = not a heading. Works in WYSIWYG and IR. */
+function currentHeadingLevel(): number {
+  const root = editorRootEl();
+  if (!root) return 0;
+  const s = getSelection();
+  let range: Range | null = s && s.rangeCount && root.contains(s.getRangeAt(0).startContainer) ? s.getRangeAt(0) : null;
+  if (!range) {
+    const inner = (vditor as unknown as { vditor?: { wysiwyg?: { range?: Range }; ir?: { range?: Range } } })?.vditor;
+    range = (currentMode === "ir" ? inner?.ir?.range : inner?.wysiwyg?.range) || null;
+  }
+  if (!range || !root.contains(range.startContainer)) return 0;
+  const block = editorBlockAt(range.startContainer, root);
+  const m = block ? /^H([1-6])$/.exec(block.tagName) : null;
+  return m ? Number(m[1]) : 0;
+}
+/** Heading menu: the level the selected block has now gets its own colour, so you can see what you are changing from.
+ *  No heading (plain paragraph) = every entry in the default colour. */
+function markCurrentHeadingInMenu(): void {
+  const level = currentHeadingLevel();
+  const apply = () => document.querySelectorAll<HTMLElement>('#toolbar .vditor-toolbar .vditor-hint button[data-tag^="h"]').forEach((b) => {
+    b.classList.toggle("is-current-heading", level > 0 && b.dataset.tag === `h${level}`);
+  });
+  apply();
+  window.setTimeout(apply, 0); // the menu is built/shown by the editor's own click handler, which runs after this capture listener
+}
+/** Set the current block to heading `level` (1-6). Pressing the level the block already has turns it back into a paragraph. */
 function setHeading(level: number): void {
-  clickTool("headings");
-  const item = document.querySelector<HTMLElement>(`#toolbar .vditor-toolbar [data-tag="h${level}"]`);
-  item?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  const sel = captureHeadingSel();
+  const root = editorRootEl();
+  const block = sel && root ? (root.children[sel.index] as HTMLElement | undefined) : undefined;
+  const headingBtn = document.querySelector<HTMLElement>('#toolbar .vditor-toolbar [data-type="headings"]');
+  if (block && block.tagName === `H${level}` && headingBtn && !headingBtn.classList.contains("vditor-menu--disabled")) {
+    headingRemoveWanted = true;
+    headingBtn.classList.add("vditor-menu--current");
+    try { headingBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); } finally { headingRemoveWanted = false; }
+  } else {
+    const item = document.querySelector<HTMLElement>(`#toolbar .vditor-toolbar [data-tag="h${level}"]`);
+    item?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  }
   document.querySelectorAll<HTMLElement>("#toolbar .vditor-toolbar .vditor-hint, #toolbar .vditor-toolbar .vditor-panel--arrow")
     .forEach((p) => { p.style.display = "none"; });
+  afterHeadingChange(sel);
+}
+
+// capture phase = runs before Vditor's own listeners on the toolbar buttons (registered once; survives toolbar rebuilds)
+document.addEventListener("click", (e) => {
+  const t = e.target as HTMLElement | null;
+  if (!t?.closest) return;
+  const headingBtn = t.closest<HTMLElement>('#toolbar .vditor-toolbar [data-type="headings"]');
+  // Shift+click H = step the heading level: none → H1, Hn → Hn+1, H6 → back to a paragraph
+  if (headingBtn && e.shiftKey) {
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    const cur = currentHeadingLevel();
+    setHeading(cur === 0 ? 1 : cur >= 6 ? 6 : cur + 1); // setHeading on the level it already has turns it into a paragraph
+    return;
+  }
+  // Shift+click the mode button = cycle WYSIWYG → Instant rendering → Split view (plain click still opens the menu)
+  const editModeBtn = t.closest<HTMLElement>('#toolbar .vditor-toolbar [data-type="edit-mode"]');
+  if (editModeBtn && e.shiftKey) {
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    const order: EditorMode[] = ["wysiwyg", "ir", "sv"];
+    switchMode(order[(order.indexOf(currentMode) + 1) % order.length], true);
+    return;
+  }
+  if (headingBtn) {
+    if (!headingRemoveWanted) headingBtn.classList.remove("vditor-menu--current"); // always open the level menu
+    markCurrentHeadingInMenu();
+    return;
+  }
+  if (t.closest('#toolbar .vditor-toolbar .vditor-hint button[data-tag^="h"]')) { afterHeadingChange(captureHeadingSel()); return; }
+  // Vditor's own edit-mode menu (WYSIWYG / Instant Rendering / Split View) switches in place without going through
+  // switchMode(): keep currentMode (mode badge, split-view sync, mode toggles) in step with what is really shown
+  const modeBtn = t.closest<HTMLElement>("#toolbar .vditor-toolbar button[data-mode]");
+  const mode = modeBtn?.dataset.mode as EditorMode | undefined;
+  if (mode === "wysiwyg" || mode === "ir" || mode === "sv") {
+    const before = currentMode;
+    window.setTimeout(() => {
+      const live = (vditor as unknown as { getCurrentMode?: () => string } | null)?.getCurrentMode?.();
+      currentMode = (live === "wysiwyg" || live === "ir" || live === "sv" ? live : mode) as EditorMode;
+      recordModeStep(before, currentMode);
+      svAnchorCache = null;
+      updateModeUI();
+    }, 0);
+  }
+}, true);
+
+// ---- About & updates ----
+const GITHUB_REPO_URL = "https://github.com/NinjaKristo/Mdaddy";
+function openAbout(): void {
+  const modal = document.getElementById("about-modal");
+  if (!modal) return;
+  const ver = document.getElementById("app-version")?.textContent?.trim();
+  const out = document.getElementById("about-version");
+  if (out && ver) out.textContent = ver;
+  modal.hidden = false;
+  document.getElementById("about-close")?.focus();
+}
+function closeAbout(): void {
+  const modal = document.getElementById("about-modal");
+  if (modal) modal.hidden = true;
+}
+function bindAbout(): void {
+  const modal = document.getElementById("about-modal");
+  if (!modal) return;
+  const open = (url: string) => openUrl(url).catch((err) => showToast("Could not open the browser: " + err, "danger"));
+  document.getElementById("about-github")?.addEventListener("click", () => void open(GITHUB_REPO_URL));
+  document.getElementById("about-check")?.addEventListener("click", () => void open(GITHUB_REPO_URL + "/releases/latest"));
+  document.getElementById("about-close")?.addEventListener("click", closeAbout);
+  modal.addEventListener("mousedown", (e) => { if (e.target === modal) closeAbout(); });
+  modal.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); closeAbout(); } });
 }
 
 function cycleTheme(): void {
@@ -6421,6 +7456,29 @@ function cycleTheme(): void {
   applyTheme(order[(i + 1) % order.length]);
 }
 
+/** Ctrl+arrow tab walking (same geometry as the arrow keys on a focused tab bar). */
+function arrowTab(dir: "left" | "right" | "up" | "down"): void {
+  const bar = document.getElementById("tabs");
+  if (!bar) return;
+  const id = neighbourTabId(bar, dir);
+  if (!id || id === activeId) return;
+  tabSel.clear();
+  switchDoc(id);
+  bar.querySelector<HTMLElement>(`.tab[data-doc-id="${id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+/** Ctrl+Alt+arrow: the next / previous section as listed in the left outline (same as clicking it there).
+ *  Quick repeats count from the section just jumped to, not from wherever the smooth scroll currently is. */
+let sectionJump = { idx: -1, at: 0, doc: "" };
+function jumpSection(dir: 1 | -1): void {
+  const n = document.querySelectorAll("#outline .outline-item").length;
+  if (!n) { showToast(t("noHeadings"), "info"); return; }
+  const recent = Date.now() - sectionJump.at < 1500 && sectionJump.doc === activeId;
+  const from = recent ? sectionJump.idx : outlineCurIdx();
+  const to = Math.min(n - 1, Math.max(0, from < 0 ? (dir > 0 ? 0 : -1) : from + dir));
+  if (to < 0) return;
+  sectionJump = { idx: to, at: Date.now(), doc: activeId || "" };
+  scrollToHeading(to);
+}
 function cycleTab(dir: 1 | -1): void {
   if (docs.length < 2) return;
   const i = docs.findIndex((d) => d.id === activeId);
@@ -6461,11 +7519,29 @@ function registerCommands(): void {
   cmd("File", "file.new", "New document", "Ctrl+N", () => openDoc(null, "", t("untitled")));
   cmd("File", "file.open", "Open…", "Ctrl+O", click("btn-open"));
   cmd("File", "file.quickOpen", "Quick open (recent files)", "Ctrl+Shift+O", () => openQuickOpen());
-  cmd("File", "file.save", "Save", "Ctrl+S", () => { const d = activeDoc(); if (d) void saveDoc(d); });
+  cmd("File", "file.save", "Save", "Ctrl+S", () => {
+    const d = activeDoc();
+    if (d) void saveDoc(d).then((ok) => { if (ok) showToast(t("statusSaved") + " " + d.name, "success"); });
+  });
   cmd("File", "file.saveAs", "Save As…", "Ctrl+Shift+S", () => { const d = activeDoc(); if (d) void saveDocAs(d); });
   cmd("File", "file.close", "Close tab", "Ctrl+W", () => { if (activeId) void closeDoc(activeId); });
+  // Ctrl+C closes the tab only when nothing is selected: with a selection it still copies.
+  const noSelection = () => !document.activeElement?.closest?.("input, textarea, select") && (window.getSelection()?.isCollapsed ?? true);
+  cmd("File", "file.closeC", "Close tab (when nothing is selected)", "Ctrl+C", () => { if (activeId) void closeDoc(activeId); }, { enabled: noSelection });
+  cmd("File", "file.reopenClosed", "Reopen closed tab (last 3)", "Ctrl+U", () => reopenClosedTab());
   cmd("File", "file.nextTab", "Next tab", "Ctrl+Tab", () => cycleTab(1));
   cmd("File", "file.prevTab", "Previous tab", "Ctrl+Shift+Tab", () => cycleTab(-1));
+  // 2026-12-21: Ctrl+arrows walk the tabs from anywhere (also inside the editor; text boxes keep their word jumps),
+  // Ctrl+Alt+arrows jump to the next / previous section of the outline
+  const notInTextBox = () => !document.activeElement?.closest?.("input, textarea, select");
+  cmd("File", "file.tabLeft", "Previous tab (arrow)", "Ctrl+Left", () => arrowTab("left"), { enabled: notInTextBox });
+  cmd("File", "file.tabRight", "Next tab (arrow)", "Ctrl+Right", () => arrowTab("right"), { enabled: notInTextBox });
+  cmd("File", "file.tabUp", "Tab in the row above", "Ctrl+Up", () => arrowTab("up"), { enabled: notInTextBox });
+  cmd("File", "file.tabDown", "Tab in the row below", "Ctrl+Down", () => arrowTab("down"), { enabled: notInTextBox });
+  cmd("View", "view.nextSection", "Next section (outline)", "Ctrl+Alt+Down", () => jumpSection(1), { enabled: notInTextBox });
+  cmd("View", "view.prevSection", "Previous section (outline)", "Ctrl+Alt+Up", () => jumpSection(-1), { enabled: notInTextBox });
+  cmd("View", "view.nextSectionRight", "Next section (outline, alt key)", "Ctrl+Alt+Right", () => jumpSection(1), { enabled: notInTextBox });
+  cmd("View", "view.prevSectionLeft", "Previous section (outline, alt key)", "Ctrl+Alt+Left", () => jumpSection(-1), { enabled: notInTextBox });
   cmd("File", "file.history", "Version history", "Ctrl+Alt+V", click("btn-history"));
   cmd("File", "file.print", "Print…", "Ctrl+P", () => void printCurrentDoc());
   cmd("File", "file.diagnostics", "Export diagnostics", "Ctrl+Alt+Shift+D", click("btn-diag"));
@@ -6500,7 +7576,7 @@ function registerCommands(): void {
   fmt("fmt.check", "Task list", "Ctrl+J", tool("check"));
   fmt("fmt.outdent", "Outdent", "Ctrl+[", tool("outdent"));
   fmt("fmt.indent", "Indent", "Ctrl+]", tool("indent"));
-  fmt("fmt.code", "Code block", "Ctrl+U", tool("code"));
+  fmt("fmt.code", "Code block", "Ctrl+Shift+U", tool("code"));
   fmt("fmt.inlineCode", "Inline code", "Ctrl+G", tool("inline-code"));
   fmt("fmt.link", "Link", "Ctrl+K", tool("link"));
   fmt("fmt.table", "Table", "Ctrl+T", tool("table"));
@@ -6513,6 +7589,10 @@ function registerCommands(): void {
   cmd("View", "view.readingFocus", "Reading focus", "Ctrl+Shift+D", () => setReadingFocus(!readingFocusOn));
   cmd("View", "view.autoScroll", "Auto-scroll", "F7", () => { if (rsOn) rsStop(); else rsStart(); });
   cmd("View", "view.editMode", "Toggle WYSIWYG / Raw-by-line", "Ctrl+Alt+M", toggleSourceMode);
+  // the editor's mode menu advertises Ctrl+Alt+7/8/9; the editor library never bound them on Windows, so they are real commands here
+  cmd("View", "view.modeWysiwyg", "Mode: WYSIWYG", "Ctrl+Alt+7", () => switchModeFromKey("wysiwyg"));
+  cmd("View", "view.modeIr", "Mode: Instant rendering", "Ctrl+Alt+8", () => switchModeFromKey("ir"));
+  cmd("View", "view.modeSv", "Mode: Split view", "Ctrl+Alt+9", () => switchModeFromKey("sv"));
   cmd("View", "view.zoomIn", "Zoom in", "Ctrl+=", () => zoomApi.zoomIn());
   cmd("View", "view.zoomOut", "Zoom out", "Ctrl+-", () => zoomApi.zoomOut());
   cmd("View", "view.zoomReset", "Reset zoom", "Ctrl+0", () => zoomApi.reset());
@@ -6530,11 +7610,14 @@ function registerCommands(): void {
   cmd("App", "app.settings", "Settings", "Ctrl+,", () => openSettingsDialog());
   cmd("App", "app.palette", "Command palette", "Ctrl+Shift+P", () => toggleCmdk());
   cmd("App", "app.shortcuts", "Shortcut screen", "F1", () => showShortcutScreen(true));
+  cmd("App", "app.about", "About & updates", "", () => openAbout());
 }
 
 function initMdaddyFeatures(): void {
   initShortcuts(prefGet("mdaddy-shortcuts"), (json) => prefSet("mdaddy-shortcuts", json));
   registerCommands();
+  // read-only test hook: every command with its live key (the shortcut test walks this list)
+  (window as any).__mdCmdList = () => allCommands().map((c) => ({ id: c.id, key: keyFor(c.id), editorOnly: !!c.editorOnly, fixed: !!c.fixed, enabled: c.enabled ? c.enabled() : true }));
   setVditorCommandMap({
     headings: "fmt.headings", bold: "fmt.bold", italic: "fmt.italic", strike: "fmt.strike", line: "fmt.line",
     quote: "fmt.quote", list: "fmt.list", "ordered-list": "fmt.orderedList", check: "fmt.check", outdent: "fmt.outdent",
@@ -6557,7 +7640,7 @@ function initMdaddyFeatures(): void {
       const doc = activeDoc();
       if (!doc || !vditor) return;
       doc.undoStack.push(mdValue());
-      if (doc.undoStack.length > 100) doc.undoStack.shift();
+      trimUndo(doc);
       doc.redoStack.length = 0;
       restoreDocValue(doc, md);
     },
@@ -6584,12 +7667,13 @@ function initMdaddyFeatures(): void {
       lastEditorSelection = sel && !sel.isCollapsed ? sel.toString().slice(0, 4000) : "";
     }
   });
-  // Esc leaves OS full screen (when nothing else wants Esc)
+  // Esc leaves reader mode, then OS full screen (when nothing else wants Esc: dialogs, find bar, menus, auto-scroll)
   window.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || !document.body.classList.contains("os-fullscreen")) return;
+    if (e.key !== "Escape" || e.isComposing || rsOn) return;
     if (document.querySelector(".modal-mask:not([hidden])") || !document.getElementById("find-bar")!.hidden) return;
-    void toggleOsFullscreen(false);
-  });
+    if (document.querySelector(".vditor-hint[style*='block'], #tab-menu:not([hidden]), #ftree-menu:not([hidden]), #brand-menu:not([hidden])")) return;
+    if (exitViewMode()) e.preventDefault();
+  }, true); // capture: the editor stops Escape from bubbling
   document.getElementById("ftree-favs")?.addEventListener("click", () => openSettingsDialog("favorites"));
   const logoButton = document.getElementById("btn-brand-logo");
   const brand = document.getElementById("btn-brand-menu");
@@ -6609,6 +7693,18 @@ function initMdaddyFeatures(): void {
     if (brandMenu && !brandMenu.hidden && !(event.target as Element).closest("#brand-wrap")) closeBrandUi();
   }, true);
   document.getElementById("brand-settings")?.addEventListener("click", () => { closeBrandUi(); openSettingsDialog(); });
+  document.getElementById("brand-save")?.addEventListener("click", () => { closeBrandUi(); runCommand("file.save"); });
+  document.getElementById("brand-save-as")?.addEventListener("click", () => { closeBrandUi(); runCommand("file.saveAs"); });
+  document.getElementById("brand-about")?.addEventListener("click", () => { closeBrandUi(); openAbout(); });
+  bindAbout();
+  // centre the format toolbar on the window: pad its right side by the brand block's width (see styles.css)
+  const brandBlock = document.getElementById("brand-wrap");
+  const toolbarRow = document.getElementById("toolbar");
+  if (brandBlock && toolbarRow) {
+    const setBrandW = () => toolbarRow.style.setProperty("--brand-w", `${Math.round(brandBlock.getBoundingClientRect().width) + 8}px`);
+    new ResizeObserver(setBrandW).observe(brandBlock);
+    setBrandW();
+  }
   document.getElementById("brand-ai")?.addEventListener("click", () => { closeBrandUi(); toggleAiPanel(); });
   document.getElementById("brand-send")?.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -6641,6 +7737,7 @@ function initMdaddyFeatures(): void {
     }
   });
   document.addEventListener("mdaddy:close-brand-submenus", closeBrandUi);
+  initRecentMenu();
   document.addEventListener("mdaddy:favorites-changed", renderFavoriteList);
   renderFavoriteList();
   const menuItems: Array<[string, () => void]> = [

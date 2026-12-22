@@ -66,7 +66,7 @@ Group M scripts: `output/md-editor-session-v0326/` (e2e_user_M_v0326.py M1-13 + 
 - Page diagnostic hooks (read-only): `window.__mdUndo/__mdRedo/__mdDocs/__sLog/__zTrace`.
 
 **Boundaries not to change lightly (high-risk interaction areas)**:
-- **Undo/redo**: custom multi-step stack (100 steps/document) + Vditor's own stack, dual channel; steps split on a 600ms pause + 8-character dual threshold; the signal source **must hook the native input event** (`options.input` is merged by afterRender, typing a whole paragraph fires only once — root fix c13db25); Vditor `resetIcon` overrides button state from its own stack (monkey-patched to a no-op); Backspace/Delete do not fire input, so keydown >400ms since the last one seals the step + keyup 80ms fallback.
+- **Undo/redo**: custom multi-step stack (undo levels per document: default 5, Settings > Appearance > Editing). Vditor's own stack is switched off (2026-12-21: `Undo.prototype.addToUndoStack` patched to a no-op on the internal `vditor.vditor.undo` — it diffed the whole editor HTML on every render, ~0.5-1s per mode/tab switch, and was never used). View-mode undo: Ctrl+Z right after a mode switch (nothing typed since) returns to the previous mode, Ctrl+Y/Ctrl+Shift+Z redoes it; steps split on a 600ms pause + 8-character dual threshold; the signal source **must hook the native input event** (`options.input` is merged by afterRender, typing a whole paragraph fires only once — root fix c13db25); Vditor `resetIcon` overrides button state from its own stack (monkey-patched to a no-op); Backspace/Delete do not fire input, so keydown >400ms since the last one seals the step + keyup 80ms fallback.
 - **IME composition**: Ctrl+Z during pinyin composition ends the composition first, then undoes; AHK always types digits only.
 - **Vditor hotkey pre-emption**: the Vditor element layer intercepts synthetic KeyboardEvents — real keyboard behaviour with modifiers can only be verified at the AHK layer.
 - **Blur save timing**: the autosave-on-blur value read has an async race; changes to the save chain must run group B + fullcheck(A11).
@@ -131,6 +131,7 @@ bash scripts/build-release.sh
 
 ## 6. Security and risk
 
+- **Links (security, 2026-12-21)**: Ctrl+click never treats text inside code as a link; only http/https/mailto may leave the app (every other scheme is blocked); links are risk-classified (`webLinkRisk`/`localFileRisk`) and HIGH/MEDIUM need confirmation; a document must never run a local program/script (reveal only). All OS hand-offs go through `linkOpen()`. Tests must use its `__mdOpenerDry` switch: never click real links from tests.
 - **Privacy**: no telemetry; the drive index stores only file names/paths, never content — any new index/log feature must not write document content outside the exe folder.
 - **Run log** (since v0.3.23): 512KB rolling, three generations kept; the diagnostics bundle contains only system info + logs, **never document content**.
 - **Needs human confirmation (R3)**: public releases / GitHub pushes · deleting version-history archives · changing the save encoding policy (always UTF-8 without BOM is established behaviour).
@@ -152,7 +153,7 @@ bash scripts/build-release.sh
 
 ### Keyboard shortcut reference (check for conflicts when changing bindings)
 
-`Ctrl+Z/Y/Shift+Z` undo/redo · `Ctrl+F/H` find/replace · `Ctrl+S` save · `Ctrl+P` print · `Ctrl+Shift+O` quick open · `Ctrl+Shift+F` search sibling files · `F8` focus mode · `Ctrl+wheel/0` zoom/reset · `Ctrl+Click/Shift+Click` tab multi-select. Before adding a shortcut, check Vditor's built-in hotkey table; on conflict, yield to Vditor or hook at the capture layer.
+`Ctrl+Z/Y/Shift+Z` undo/redo · `Ctrl+W` close tab, `Ctrl+C` also closes it when nothing is selected (with a selection it copies) · `Ctrl+U` reopen closed tab (last 3 remembered) · `Ctrl+Shift+U` code block (moved off Ctrl+U) · `Ctrl+Alt+7/8/9` WYSIWYG / Instant rendering / Split view · `Ctrl+1..6` headings (Ctrl+Alt+1..4 = themes) · `Ctrl+F/H` find/replace · `Ctrl+S` save · `Ctrl+P` print · `Ctrl+Shift+O` quick open · `Ctrl+Shift+F` search sibling files · `F8` focus mode · `Ctrl+wheel/0` zoom/reset · `Ctrl+Click/Shift+Click` tab multi-select. Click a tab, then `Left/Right` previous/next tab (wraps), `Up/Down` tab in the row above/below, `Enter/Esc` back to the editor. `Ctrl+Left/Right/Up/Down` the same from anywhere (replaces word-jump in the editor; text boxes keep it) · `Ctrl+Alt+Down/Right` next outline section, `Ctrl+Alt+Up/Left` previous. Before adding a shortcut, check Vditor's built-in hotkey table; on conflict, yield to Vditor or hook at the capture layer.
 
 ### Regression checks around editing-behaviour changes
 

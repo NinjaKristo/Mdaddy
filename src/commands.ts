@@ -150,6 +150,11 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
+    // read-only test hooks (like __mdUndo/__mdDocs): which command a key fired; __mdCmdDry = log without running
+    const w = window as unknown as { __mdCmdLog?: string[]; __mdCmdDry?: boolean };
+    (w.__mdCmdLog ||= []).push(c.id);
+    if (w.__mdCmdLog.length > 200) w.__mdCmdLog.shift();
+    if (w.__mdCmdDry) return;
     try { c.run(); } catch (err) { console.error("command failed", c.id, err); }
     return;
   }

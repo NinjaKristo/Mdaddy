@@ -265,9 +265,9 @@ html[data-theme="light"] .vditor-reset hr { border: none; border-top: 1px solid 
 .tb-group { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
 #brand-wrap { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; height: auto; min-height: 52px; }
 #toolbar #btn-brand-logo, #toolbar #btn-brand-menu { display: inline-flex; align-items: center; justify-content: center; padding: 3px !important; border: 0; background: transparent; cursor: pointer; }
-#btn-brand-logo { width: 20px; height: 24px; }
-#btn-brand-logo img { display: block; width: 16px; height: 18px; object-fit: contain; }
-#brand-wordmark { display: block; width: 50px; height: 14px; object-fit: contain; }
+#btn-brand-logo { width: 22px; height: 24px; }
+#btn-brand-logo img { display: block; width: 16px; height: 18px; object-fit: contain; } /* 2026-12-22: back 10px shorter (28 -> 18) */
+#brand-wordmark { display: block; width: 60px; height: 17px; margin-left: 9px; object-fit: contain; } /* 2026-12-21: smaller than the 80px try, with more room after the icon */
 #btn-brand-menu { width: 18px; height: 24px; margin-left: 1px; }
 #btn-brand-menu img { display: block; width: 12px; height: 12px; object-fit: contain; }
 #brand-menu { position: absolute; top: calc(100% - 1px); left: 0; z-index: 2147483640; width: 218px; box-sizing: border-box; padding: 8px; border: 1px solid var(--border2); border-radius: 0 0 var(--r-md) var(--r-md); background: var(--bg-surface); box-shadow: var(--shadow); transition: filter .12s ease, opacity .12s ease; }
@@ -275,6 +275,7 @@ html[data-theme="light"] .vditor-reset hr { border: none; border-top: 1px solid 
 #brand-menu > button { display: flex; align-items: center; justify-content: flex-start; gap: 14px; width: 100%; height: 42px; padding: 5px 9px; text-align: left; border: 0; border-radius: var(--r-sm); background: transparent; font-size: 15px; font-weight: 500; color: var(--text2); cursor: pointer; }
 #brand-menu > button img { display: block; width: 20px; height: 20px; object-fit: contain; }
 #brand-menu > button:hover { background: var(--bg-hover); color: var(--accent); }
+#brand-menu > button .brand-glyph { display: block; width: 20px; height: 20px; flex: 0 0 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 #brand-menu.subdued { filter: blur(3px); opacity: .38; pointer-events: none; }
 #brand-recent-preview { list-style: none; margin: 3px 0 0; padding: 4px 0 0; border-top: 1px solid var(--border2); }
 #brand-recent-preview li { display: block; overflow: hidden; padding: 4px 8px; color: var(--muted2); font-size: 11.5px; font-style: italic; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
@@ -373,7 +374,12 @@ html[data-theme="light"] .vditor-reset hr { border: none; border-top: 1px solid 
 /* v0.3.29 Swiss grid: underline tabs (design C) — active = accent text + 2px accent underline, no vertical separators */
 .tab { display: flex; align-items: center; gap: 6px; padding: 0 10px; height: 30px; cursor: pointer; font-size: 12.5px; color: var(--muted); white-space: nowrap; border-bottom: 2px solid transparent; } /* v0.3.21 fixed row height (the old height:100% fails inside a wrapping multi-row container) */
 .tab:hover { color: var(--text2); background: var(--bg-hover2); }
-.tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; background: none; }
+.tab.active { color: #fff; background: var(--mdaddy-open-tab-color, var(--accent)); border-bottom-color: var(--mdaddy-open-tab-color, var(--accent)); font-weight: 600; } /* the open tab = the one in the editor: solid fill ("Open tab" colour setting) so it can never be confused with a multi-select mark */
+#tabs:focus { outline: none; }
+#tabs:focus .tab.active { box-shadow: inset 0 0 0 2px rgba(255,255,255,.85), inset 0 0 0 3px var(--mdaddy-open-tab-color, var(--accent)); } /* tab bar has the keyboard: arrows walk the tabs */
+.tab.active:hover { color: #fff; background: var(--mdaddy-open-tab-color, var(--accent)); }
+.tab.active .tab-close { color: rgba(255,255,255,.75); }
+.tab.active .tab-close.dirty { color: #ffb3b3; }
 
 /* v0.3.21 undo/redo buttons only act as Vditor's keyboard-branch switch (present = Vditor yields ⌘Z/⌘Y); UI hidden, custom stack used */
 /* v0.3.21 undo/redo buttons visible (Word-style dual channel): keeping them in the toolbar config makes Vditor disable its own ⌘Z branch
@@ -389,36 +395,39 @@ html[data-theme="light"] .vditor-reset hr { border: none; border-top: 1px solid 
 .vditor-reset h6 { color: var(--mdaddy-heading-6-color, var(--h6c)); }
 /* v0.3.21 non-editable files (after the tree lists all files): greyed out to distinguish them from editable ones */
 .node.file.fx .nname { color: var(--muted2); }
-.tab.sel { background: var(--mdaddy-open-tab-color, var(--accent)); box-shadow: inset 0 0 0 1px var(--accent-border); } /* Ctrl+Click multi-select state (Notepad++-style batch close) — solid accent + white text: the old accent-soft (#eef3ff) vs white was too low-contrast, users could not see the selection once text selection was disabled */
-.tab.sel .tab-name { color: #fff; }
+.tab.sel:not(.active) { background: var(--accent-soft, rgba(0,47,167,.08)); box-shadow: inset 0 0 0 1px var(--accent); outline: 1px dashed var(--accent); outline-offset: -4px; } /* Ctrl/Shift+Click multi-select mark (batch close only, does NOT switch the editor): outline, never the solid open-tab fill */
+.tab.sel:not(.active) .tab-name { color: var(--accent); }
 .tab-close { color: #8b929c; padding: 0 2px; }
-.tab.sel .tab-close { color: #c5cbd3; }
 .tab-close.dirty { color: var(--mdaddy-unsaved-tab-color, #d32626); }
-.tab.sel .tab-close.dirty { color: #ff5b5b; }
 
 /* ===== v0.3.15 tab context menu (Notepad++: close / close others / close right / close all; Ctrl+Click multi-select adds "close selected") ===== */
-#tab-menu, #ftree-menu {
+#tab-menu, #ftree-menu, #recent-menu {
   position: fixed; z-index: 2147483646; min-width: 150px;
   background: var(--bg-surface); border: 1px solid var(--border2); border-radius: var(--r-sm);
   box-shadow: var(--shadow); padding: 5px;
 }
-#tab-menu[hidden], #ftree-menu[hidden] { display: none; }
-#tab-menu button, #ftree-menu button {
+#tab-menu[hidden], #ftree-menu[hidden], #recent-menu[hidden] { display: none; }
+#tab-menu button, #ftree-menu button, #recent-menu button {
   display: block; width: 100%; text-align: left; padding: 6px 12px;
   border: none; background: none; border-radius: var(--r-sm); font-size: 12.5px;
   color: var(--text2); cursor: pointer;
 }
-#tab-menu button:hover, #ftree-menu button:hover { background: var(--bg-hover); }
-#tab-close-actions { position: relative; width: min(348px, 78vw); aspect-ratio: 232.66 / 37; margin: 2px auto 8px; }
+#tab-menu button:hover, #ftree-menu button:hover, #recent-menu button:hover { background: var(--bg-hover); }
+#recent-menu { z-index: 2147483645; width: max-content; padding: 4px; }
+.brand-recent-foot { display: flex; justify-content: flex-end; padding: 6px 4px 2px; border-top: 1px solid var(--border2); margin-top: 4px; }
+#brand-recent-clear { padding: 4px 12px; border: 1px solid var(--border2); border-radius: var(--r-sm); background: var(--bg-surface); color: var(--text2); font-size: 12px; cursor: pointer; }
+#brand-recent-clear:hover { background: var(--bg-hover2); color: var(--text); }
+#tab-menu { min-width: 0; width: max-content; max-width: 260px; padding: 4px; }
 #tab-close-actions[hidden] { display: none; }
-#tab-close-actions img { display: block; width: 100%; height: 100%; pointer-events: none; }
-#tab-close-actions button { position: absolute; top: 0; height: 100%; padding: 0; border: 0; border-radius: 99px; background: transparent; cursor: pointer; }
-#tab-close-actions button:hover { background: rgb(255 0 0 / 7%); }
-#tab-close-actions [data-act="close-left"] { left: 0; width: 22%; }
-#tab-close-actions [data-act="close-all"] { left: 23%; width: 54%; }
-#tab-close-actions [data-act="close-right"] { right: 0; width: 22%; }
-#tab-menu > button { display: block; width: 100%; text-align: left; padding: 7px 10px; border: 0; background: transparent; color: var(--text2); cursor: pointer; }
-#tab-menu > button:disabled { color: var(--muted3); cursor: default; }
+#tab-menu button {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 18px;
+  padding: 4px 10px; font-size: 12.5px; line-height: 1.35; white-space: nowrap;
+}
+#tab-menu button:disabled { color: var(--muted3); cursor: default; background: none; }
+#tab-menu button[hidden] { display: none; }
+#tab-menu kbd { font-family: inherit; font-style: italic; font-size: 11px; line-height: 1.35; color: var(--text-tertiary, var(--muted3)); background: none; border: 0; padding: 0; }
+#tab-menu kbd:empty { display: none; }
+#tab-menu .tm-sep { height: 1px; margin: 4px 6px; background: var(--border-subtle, var(--border2)); }
 .tab-name { color: var(--text); }
 .tab-close:hover { color: #8b929c; }
 .tab-close.dirty:hover { color: #b91c1c; }
@@ -433,7 +442,10 @@ html[data-theme="light"] .vditor-reset hr { border: none; border-top: 1px solid 
 }
 .tab-rename:focus { box-shadow: 0 0 0 2px var(--accent-soft, rgba(0, 47, 167, .15)); }
 
-#main { flex: 1 1 auto; display: flex; overflow: hidden; }
+#main { flex: 1 1 auto; display: flex; overflow: hidden; min-height: 0; }
+/* tabs sit to the right of the sidebar; the sidebar runs from the toolbar down */
+#editor-col { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+#editor-col > #editor-wrap { min-height: 0; }
 
 #outline-panel {
   width: 180px; flex: 0 0 auto; /* v0.3.21 starts at the narrowest by default (user decision 2026-08-30); dragged width persists under the v2 key */
@@ -602,7 +614,7 @@ html[data-theme="dark"] #gsearch-results mark { background: rgba(255,180,0,0.4);
 #empty-state { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--bg-panel); z-index: 5; }
 #empty-state[hidden] { display: none; }
 /* v0.3.25 large-file loading notice: sits over the editor (z above empty-state, below modal); double rAF paints first, then loads */
-#big-load { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px; background: var(--bg-panel); z-index: 6; font-size: 15px; opacity: 0.92; }
+#big-load { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px; background: var(--bg-panel); z-index: 6; font-size: 15px; } /* fully opaque: the previous file must never show through under the selected tab */
 #big-load[hidden] { display: none; }
 
 /* ===== v0.3.26 info bars: external change (yellow) / large-document mode (blue), floating top-centre of the editor ===== */
@@ -625,7 +637,7 @@ html[data-theme="dark"] #gsearch-results mark { background: rgba(255,180,0,0.4);
 #big-doc-bar button:hover { background: var(--bg-active); }
 /* v0.3.26 lazily restored tabs (session placeholders, read from disk only on activation): italic grey */
 .tab.lazy .tab-name { color: var(--muted2); font-style: italic; }
-.tab.lazy.active .tab-name { color: var(--text2); }
+.tab.lazy.active .tab-name { color: rgba(255,255,255,.85); }
 .empty-hint { color: var(--muted2); font-size: 14px; text-align: center; line-height: 1.9; padding: 0 24px; }
 
 /* table / edit-mode have dropdown panels that easily cover the tooltip; raise their layer separately */
@@ -691,13 +703,33 @@ html[data-theme="paper"] #toolbar .vditor-toolbar { --toolbar-background-color: 
 .mdaddy-glyph-italic { font-style: italic; }
 .mdaddy-quote-glyph, .mdaddy-check-glyph { display: block; width: var(--tb-icon); height: var(--tb-icon); }
 .mdaddy-quote-glyph { fill: #1fa491; }
-/* Visually reverse the Markdown levels for quick comparison in the size menu. */
-#toolbar .vditor-toolbar [data-tag="h1"] { font-size: 8px !important; }
-#toolbar .vditor-toolbar [data-tag="h2"] { font-size: 10px !important; }
-#toolbar .vditor-toolbar [data-tag="h3"] { font-size: 12px !important; }
-#toolbar .vditor-toolbar [data-tag="h4"] { font-size: 15px !important; }
-#toolbar .vditor-toolbar [data-tag="h5"] { font-size: 18px !important; }
-#toolbar .vditor-toolbar [data-tag="h6"] { font-size: 21px !important; }
+/* Heading menu preview: Heading 1 is the largest, Heading 6 the smallest (same order as the document). */
+/* Toolbar drop-down menus (H, edit mode, table...): the toolbar lives outside Vditor's root, so
+   Vditor's --panel-background-color is undefined there and the menu came out transparent. Solid panel. */
+#toolbar .vditor-toolbar { --panel-background-color: #ffffff; --menu-text: #262f33; }
+html[data-theme="dark"] #toolbar .vditor-toolbar { --panel-background-color: #24292e; --menu-text: #e6eaeb; }
+html[data-theme="eye"] #toolbar .vditor-toolbar { --panel-background-color: #eef7f0; --menu-text: #1f2b22; }
+html[data-theme="paper"] #toolbar .vditor-toolbar { --panel-background-color: #f7f1e3; --menu-text: #2b2418; }
+#toolbar .vditor-toolbar .vditor-hint,
+#toolbar .vditor-toolbar .vditor-panel {
+  background-color: var(--panel-background-color) !important; opacity: 1 !important;
+  border: 1px solid var(--border-color); border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,.18), 0 1px 3px rgba(0,0,0,.12);
+}
+#toolbar .vditor-toolbar .vditor-hint button { color: var(--menu-text) !important; background-color: transparent; }
+#toolbar .vditor-toolbar .vditor-hint button:hover { background-color: color-mix(in srgb, var(--toolbar-icon-hover-color) 14%, var(--panel-background-color)) !important; }
+/* a mode shortcut was received: short teal pulse on the edit-mode button */
+@keyframes mode-flash { 0%, 35% { background: var(--accent); color: #fff; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); } 100% { background: transparent; box-shadow: 0 0 0 0 transparent; } }
+#toolbar .vditor-toolbar [data-type="edit-mode"].mode-flash { animation: mode-flash .7s ease-out; border-radius: 5px; }
+#toolbar .vditor-toolbar [data-type="edit-mode"].mode-flash svg { fill: #fff; color: #fff; }
+/* Heading menu: a 1pt step per level (H1 largest), not the real document sizes. */
+#toolbar .vditor-toolbar [data-tag="h1"] { font-size: 14pt !important; font-weight: 700; }
+#toolbar .vditor-toolbar [data-tag="h2"] { font-size: 13pt !important; font-weight: 700; }
+#toolbar .vditor-toolbar [data-tag="h3"] { font-size: 12pt !important; font-weight: 700; }
+#toolbar .vditor-toolbar [data-tag="h4"] { font-size: 11pt !important; font-weight: 600; }
+#toolbar .vditor-toolbar [data-tag="h5"] { font-size: 10pt !important; font-weight: 600; }
+#toolbar .vditor-toolbar [data-tag="h6"] { font-size: 9pt !important; font-weight: 600; }
+/* the level the selected block has now (default colour for every entry when it is not a heading) */
+#toolbar .vditor-toolbar .vditor-hint button.is-current-heading { background: var(--accent-soft, #d9f2ee) !important; color: var(--accent) !important; box-shadow: inset 3px 0 0 var(--accent); }
 /* Word-style writing margins in every edit mode. Keep both sides equal and shrink them
    with the editor width so a narrow window still has room to type. Vditor writes inline
    padding on .vditor-reset, so these horizontal values need !important. */
@@ -795,11 +827,36 @@ html[data-theme="paper"] #toolbar .vditor-toolbar { --toolbar-background-color: 
 .code-block-controls button:hover { background: var(--bg-hover); color: var(--accent); }
 .code-copy-btn img { width: 15px; height: 15px; object-fit: contain; }
 #editor .vditor-reset pre[data-collapsed="true"],
+#editor .vditor-ir__node[data-type="code-block"][data-collapsed="true"],
 #editor .vditor-wysiwyg__block[data-type="code-block"][data-collapsed="true"] {
   height: 28px !important; min-height: 28px !important; overflow: hidden !important;
 }
 #editor .vditor-reset pre[data-collapsed="true"] > code,
-#editor .vditor-wysiwyg__block[data-type="code-block"][data-collapsed="true"] > pre { display: none !important; }
+#editor .vditor-wysiwyg__block[data-type="code-block"][data-collapsed="true"] > *,
+#editor .vditor-ir__node[data-type="code-block"][data-collapsed="true"] > * { display: none !important; }
+#editor .vditor-ir__node[data-type="code-block"][data-collapsed="true"],
+#editor .vditor-wysiwyg__block[data-type="code-block"][data-collapsed="true"],
+#editor .vditor-reset pre[data-collapsed="true"] {
+  position: relative; border-radius: 5px; background: var(--bg-panel, rgba(127,127,127,.08)); cursor: pointer;
+}
+/* collapsed code block: always-visible down chevron (same image as the Mdaddy menu); click anywhere on the block expands it */
+#editor .vditor-ir__node[data-type="code-block"][data-collapsed="true"]::before,
+#editor .vditor-wysiwyg__block[data-type="code-block"][data-collapsed="true"]::before,
+#editor .vditor-reset pre[data-collapsed="true"]::before {
+  content: ""; position: absolute; left: 10px; top: 7px; width: 14px; height: 14px;
+  background: var(--md-chevron) center / contain no-repeat; pointer-events: none;
+}
+#editor .vditor-ir__node[data-type="code-block"][data-collapsed="true"]:hover,
+#editor .vditor-wysiwyg__block[data-type="code-block"][data-collapsed="true"]:hover { background: var(--bg-hover, rgba(127,127,127,.14)); }
+.code-collapse-btn img { width: 13px; height: 13px; object-fit: contain; transition: transform var(--t-fast) var(--ease); }
+.code-collapse-btn.is-expanded img { transform: rotate(180deg); }
+#editor .vditor-ir__node[data-type="code-block"][data-collapsed="true"]::after,
+#editor .vditor-wysiwyg__block[data-type="code-block"][data-collapsed="true"]::after,
+#editor .vditor-reset pre[data-collapsed="true"]::after {
+  content: attr(data-collapsed-label); position: absolute; left: 32px; top: 0; line-height: 28px;
+  font: italic 12px/28px "Segoe UI", sans-serif; color: var(--text3, #888); pointer-events: none;
+}
+.code-block-controls button[hidden] { display: none; }
 #editor .vditor-wysiwyg__block[data-type="code-block"] { margin-left: clamp(32px, 4vw, 69px); margin-right: clamp(32px, 4vw, 69px); }
 #editor .vditor-ir .vditor-reset pre:not(.vditor-reset) { margin-left: clamp(32px, 4vw, 69px); margin-right: clamp(32px, 4vw, 69px); }
 #editor .vditor-reset .mdaddy-folded-content { display: none !important; }
@@ -855,6 +912,21 @@ html[data-theme="paper"] #toolbar .vditor-toolbar { --toolbar-background-color: 
 /* Eight readable inline text colors. */
 #text-color-controls { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }
 #text-color-controls[hidden] { display: none; }
+/* Code fold toggle, far right: stacked up chevron / dash / down chevron. Each part is teal when it can act, grey otherwise:
+   up = something can be collapsed; dash + down = something is collapsed. */
+/* Code fold pair, far right of the top bar: up button = collapse all, down button = expand all, a dash between them
+   is only an indicator. Teal = that control can act (or, for the dash, something is collapsed); grey otherwise. */
+#toolbar #btn-code-fold-all { flex: 0 0 auto; margin-left: auto; margin-right: 6px; position: relative; display: flex; flex-direction: column; justify-content: space-between; align-self: center; width: 28px; height: 42px; max-height: 100%; --fold-grey: var(--text3, #9aa1a6); }
+#toolbar #btn-code-fold-all > button { flex: 0 0 17px; height: 17px; display: flex; align-items: center; justify-content: center; width: 100%; min-width: 0; padding: 0 !important; margin: 0; border: 0; outline: 0; box-shadow: none; background: transparent; border-radius: 4px; cursor: pointer; }
+#toolbar #btn-code-collapse-all { align-items: center !important; }
+#toolbar #btn-code-expand-all { align-items: center !important; }
+#toolbar #btn-code-fold-all svg { width: 14px; height: 8px; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+#toolbar #btn-code-fold-all svg path { stroke: var(--accent); transition: stroke var(--t-fast) var(--ease); }
+#toolbar #btn-code-fold-all > button:disabled { cursor: default; }
+#toolbar #btn-code-fold-all > button:disabled svg path { stroke: var(--fold-grey); }
+#toolbar #btn-code-fold-all > button:hover:not(:disabled) { background: var(--bg-hover, rgba(127,127,127,.14)); }
+#toolbar #btn-code-fold-all .fold-dash { position: absolute; left: 50%; top: 50%; width: 12px; height: 2px; margin: -1px 0 0 -6px; border-radius: 1px; background: var(--fold-grey); pointer-events: none; transition: background var(--t-fast) var(--ease); }
+#toolbar #btn-code-fold-all.is-folded .fold-dash { background: var(--accent); }
 #text-color-wrap { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; }
 #toolbar .vditor-toolbar #btn-reader-toggle,
 #toolbar .vditor-toolbar #btn-toolbar-find { width: calc(var(--tb-icon) + 10px); min-width: calc(var(--tb-icon) + 10px); height: calc(var(--tb-icon) + 10px); padding: 3px; border: 0; outline: 0; box-shadow: none; }
@@ -862,6 +934,18 @@ html[data-theme="paper"] #toolbar .vditor-toolbar { --toolbar-background-color: 
 #toolbar .vditor-toolbar #btn-toolbar-find,
 #toolbar .vditor-toolbar #text-color-button { border: 0 !important; outline: none !important; box-shadow: none !important; }
 #btn-reader-toggle img { display: block; width: var(--tb-icon); height: var(--tb-icon); object-fit: contain; }
+#reader-exit-dot {
+  position: fixed; z-index: 100000; width: 18px; height: 18px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; cursor: pointer;
+  display: grid; place-items: center;
+}
+#reader-exit-dot::before {
+  content: ""; width: 8px; height: 8px; border-radius: 50%;
+  background: #1fa491; box-shadow: 0 0 0 1px var(--bg-surface), 0 1px 4px rgb(0 0 0 / 28%);
+}
+#reader-exit-dot:hover::before { background: #168b7a; transform: scale(1.2); }
+#reader-exit-dot:focus-visible { outline: 2px solid #1fa491; outline-offset: 1px; }
+#reader-exit-dot[hidden] { display: none; }
 #btn-toolbar-find svg { width: var(--tb-icon); height: var(--tb-icon); fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 #text-color-button { min-width: calc(var(--tb-icon) + 10px); width: calc(var(--tb-icon) + 10px); height: calc(var(--tb-icon) + 10px); padding: 2px; font-weight: 700; border: 0 !important; outline: 0; box-shadow: none; }
 #text-color-button .text-color-glyph { display: block; width: var(--tb-icon); height: var(--tb-icon); fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
@@ -1256,3 +1340,57 @@ kbd {
 #ai-input { width: 100%; box-sizing: border-box; resize: vertical; padding: 7px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-input); color: var(--text); font: inherit; }
 .ai-foot { display: flex; align-items: center; gap: 6px; }
 #ai-panel.busy #ai-send { opacity: .5; pointer-events: none; }
+
+/* Word wrap: never split or hyphenate ordinary words at the end of a line. Vditor sets word-break: break-all on task
+   lists (and break-word elsewhere), which cut words mid-word. Only a single string longer than the whole line (a long URL)
+   may still break, so nothing overflows the page. Code blocks keep their own pre/horizontal-scroll rules. */
+#editor .vditor-reset,
+#editor .vditor-reset .vditor-task,
+#editor .vditor-reset li,
+#editor .vditor-reset p,
+#editor .vditor-reset h1, #editor .vditor-reset h2, #editor .vditor-reset h3,
+#editor .vditor-reset h4, #editor .vditor-reset h5, #editor .vditor-reset h6,
+#editor .vditor-reset blockquote,
+#editor .vditor-sv,
+#editor .vditor-preview .vditor-reset {
+  word-break: normal !important;
+  overflow-wrap: break-word !important;
+  hyphens: manual !important;
+  -webkit-hyphens: manual !important;
+}
+
+/* Room below the last line so the line being typed can sit above the window edge instead of on it. */
+#editor .vditor-wysiwyg pre.vditor-reset,
+#editor .vditor-ir pre.vditor-reset { padding-bottom: 30vh !important; }
+
+/* Ctrl+Click opens links: show the hand while Ctrl is held */
+body.ctrl-down #editor a[href],
+body.ctrl-down #editor .vditor-ir__link,
+body.ctrl-down #editor [data-type="a"] { cursor: pointer; text-decoration: underline; }
+
+/* About & updates */
+.about-modal { width: min(380px, 90vw); text-align: center; }
+.about-logo { width: 56px; height: 56px; display: block; margin: 2px auto 8px; }
+.about-title { font-size: 18px; font-weight: 700; color: var(--text); }
+#about-version { font-weight: 500; color: var(--text2); font-size: 14px; }
+.about-desc { margin: 6px 0 10px; font-size: 12.5px; color: var(--text2); }
+.about-link { border: 0; background: none; color: var(--accent, #1fa491); cursor: pointer; font-size: 13px; text-decoration: underline; padding: 2px 4px; }
+.about-update { margin: 10px 0 16px; font-size: 11.5px; color: var(--text-tertiary, var(--muted3)); line-height: 1.45; }
+.about-modal .modal-btns { justify-content: center; }
+
+/* Top toolbar: the tools are centred on the window as a whole. The brand block sits on the left of the same row,
+   so the toolbar gets a matching right padding (--brand-w, measured in main.ts) to cancel it out. */
+#toolbar .vditor-toolbar { justify-content: center !important; padding-right: var(--brand-w, 0px) !important; }
+
+/* Link risk prompt (network policy: flag links that can run code). */
+.link-risk-modal { max-width: 520px; border-top: 4px solid #d9a400; }
+.link-risk-modal.risk-high { border-top-color: #c0262d; }
+.link-risk-badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font: 700 11px/1.4 "Segoe UI", sans-serif; letter-spacing: .04em; background: #fff3cd; color: #7a5a00; }
+.link-risk-modal.risk-high .link-risk-badge { background: #fde2e2; color: #a1161d; }
+.link-risk-target { display: block; margin: 8px 0; padding: 6px 8px; border-radius: 4px; background: var(--bg-panel, rgba(127,127,127,.1)); word-break: break-all; font-size: 12px; }
+.link-risk-modal ul { margin: 6px 0 12px 18px; padding: 0; }
+.link-risk-modal button.danger { color: #a1161d; }
+
+/* Call-to-action button: the theme's text colour as background, inverted against the page (dark on the light theme). */
+button.cta-invert { background: var(--text) !important; color: var(--bg-surface) !important; border: 1px solid var(--text) !important; font-weight: 600; }
+button.cta-invert:hover { background: var(--accent) !important; border-color: var(--accent) !important; color: #fff !important; }

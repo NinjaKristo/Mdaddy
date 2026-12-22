@@ -10,12 +10,14 @@ const CJK = /[\u1100-\u11ff\u2e80-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\
 
 const PHRASES: [string, string][] = [
   ["B3log \u5f00\u6e90", "B3log Open Source"],
-  ["\u590d\u5236\u5230\u516c\u4f17\u53f7", "Copy for WeChat"],
-  ["\u590d\u5236\u5230\u77e5\u4e4e", "Copy for Zhihu"],
-  ["\u5df2\u590d\u5236\uff0c\u53ef\u5230", "Copied, paste it into "],
-  ["\u5fae\u4fe1\u516c\u4f17\u53f7\u5e73\u53f0", "WeChat"],
-  ["\u77e5\u4e4e", "Zhihu"],
+  // Vditor's Chinese-platform copy buttons are switched off (preview.actions); their leftover strings become neutral text
+  ["\u590d\u5236\u5230\u516c\u4f17\u53f7", "Copy"],
+  ["\u590d\u5236\u5230\u77e5\u4e4e", "Copy"],
+  ["\u5df2\u590d\u5236\uff0c\u53ef\u5230", "Copied"],
+  ["\u5fae\u4fe1\u516c\u4f17\u53f7\u5e73\u53f0", ""],
+  ["\u77e5\u4e4e", ""],
   ["\u8fdb\u884c\u7c98\u8d34", ""],
+  ["Mobile/Wechat", "Mobile"],
   ["\u5df2\u590d\u5236\u5230\u526a\u5207\u677f", "Copied to clipboard"],
   ["\u5df2\u590d\u5236", "Copied"],
   ["\u590d\u5236", "Copy"],

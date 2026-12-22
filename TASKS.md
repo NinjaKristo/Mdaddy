@@ -1,18 +1,63 @@
 # Tasks
 
-- [x] Keep the saved tab close mark gray and show a red X when a file has unsaved changes.
-- [x] Keep up to 40 recently opened files in the scrollable Recent list.
-- [x] Remove the crossed-out View entries and retain the shortcut screen entry.
-- [x] Move shortcut-screen startup and multi-instance defaults into Shortcuts settings.
-- [x] Apply the remaining UI revisions from `Assets/Mockup/mdaddyVECTORS.pdf`:
-  - [x] Add configurable folder/file launch shortcuts and an AutoHotkey v2 edit/run action for saved files.
-  - [x] Mark sections moved from their saved order and keep section deletion undoable.
-  - [x] Add the supplied SVG identity to the app header/toolbar and add its menu actions.
-  - [x] Add row-by-row appearance colors for dropdowns, headings, tabs, outline/files, and related UI elements.
-  - [x] Add shortcut search and shortcut profile export/import.
-  - [x] Add image-click actions to copy Base64 or Markdown embed code.
-  - [x] Add favorite paths, custom names/categories, and folder/children/off scope behavior.
-  - [x] Review the PDF icon references and use the supplied vector SVG for the app identity and Windows icon assets.
-  - [x] Keep the Recent menu/list scrollable with the 40 most recently opened files.
-- [x] Review PDF4QT integration and run its tests (9 passed).
+- [X] Keep the saved tab close mark gray and show a red X when a file has unsaved changes.
+- [X] Keep up to 40 recently opened files in the scrollable Recent list.
+- [X] Remove the crossed-out View entries and retain the shortcut screen entry.
+- [X] Move shortcut-screen startup and multi-instance defaults into Shortcuts settings.
+- [X] Apply the remaining UI revisions from `Assets/Mockup/mdaddyVECTORS.pdf`:
+  - [X] Add configurable folder/file launch shortcuts and an AutoHotkey v2 edit/run action for saved files.
+  - [X] Mark sections moved from their saved order and keep section deletion undoable.
+  - [X] Add the supplied SVG identity to the app header/toolbar and add its menu actions.
+  - [X] Add row-by-row appearance colors for dropdowns, headings, tabs, outline/files, and related UI elements.
+  - [X] Add shortcut search and shortcut profile export/import.
+  - [X] Add image-click actions to copy Base64 or Markdown embed code.
+  - [X] Add favorite paths, custom names/categories, and folder/children/off scope behavior.
+  - [X] Review the PDF icon references and use the supplied vector SVG for the app identity and Windows icon assets.
+  - [X] Keep the Recent menu/list scrollable with the 40 most recently opened files.
+- [X] Review PDF4QT integration and run its tests (9 passed).
 - [ ] Verify opening a PDF in the installed PDF4QT GUI later; `F:\software\PDF4QT\Pdf4QtEditor.exe` is not present on this machine.
+- [X] make URLs link with ctrl click
+- [X] make line entry's go down, they currently stay  put, and if i hit enter, the scroll bar must be manually moved to the bottom to get into typing
+- [X] left bar should go to the top, tabs should open to the right of it
+- [X] right click on tab is horrible, have a look at the text duplication and bad typesetting, and to big
+- [X] save & save as needs to be in settings and right click on tab
+- [X] top toolbar should be centered as a whole
+- [X] when highlighting text and choosing a toolbar selection, if already selected, it should change to new selection.  current, if i highlight the title header (in heading 2 format) text and select heading 5 in menu, it just turns heading 2 into regular text.  upon doing the change, text should remain highlighted till clicked off.
+- [X] heading menu visualizes heading in the opposite way, it shows 6 being large and 1 being small, that's obviously wrong, display the other way.
+- [X] side by side does not follow each other, it needs to stay close to paralel so what im reading on the left matches what i'm reading on the right, especially when i'm typing or highlighting, but even when scrolling.  tends to fail further down i scroll.
+- [X] text words should never hypehnate or cut off in word wrap as it currently does.
+- [X] needs version about and update in the app, with link to the ninjakristo github.
+- [X] collapse codeblock needs working confirmation, i remember parts being buggy, but not sure why
+- [X] full screen and viewer modes need exit strategy, they need esc key to get back into previous view, and a small minimalist button as well.  it should only show up if there is codeblock that line breaks 4 lines or more.
+- [X] ctrl s is not saving, i'm forced to save as and overwrite
+- [X] header shortcuts not working.
+- [X] Tabs: the editor must always show the selected tab's file (never another file under a tab); a blank tab shows blank.
+- [X] Code blocks in WYSIWYG / Instant Render: fold then unfold no longer leaves the source copy and the rendered copy both showing (click-to-fold, double-click and the arrow all return the block to its resting look). One toggle at the right of the top bar (18px from the window edge), no text: stacked up chevron / dash / down chevron. Up is teal while anything can still be collapsed; dash and down are teal while anything is collapsed; grey otherwise. Tight spacing; disabled only when the document has no foldable code block.
+- [X] Recents show the parent folder: NarganEYES/start.md instead of start.md (Mdaddy menu Recents preview + full list, Quick open, command palette).
+- [X] Tab hover shows the file path without the leading C:/Users/ (e.g. micro/github/projectrepo/start.md).
+- [X] A .md opened from outside goes straight into the open Mdaddy window; the open-here / new-instance question only appears when that window is on another virtual desktop. (Needs a by-hand check: forwarding can't be tested while a real Mdaddy window is open.)
+- [X] Shift+open from Explorer starts a separate solo window (only that file, no session restore, never overwrites the saved tabs).
+- [X] Firefox-style tabs: drag a tab out of the window = it tears off into a new window at the drop point; drag it onto another Mdaddy window = it moves there. Unsaved edits are saved first; untitled tabs can't move. (Real cross-window mouse drag needs a by-hand check.)
+- [X] SECURITY: Ctrl+click on a URL inside inline code / a code block opened it (a `curl ... install.sh | sh` line sent the script URL to the browser, which offered to save it). Code is now never a link; only http/https/mailto leave Mdaddy (ms-msdt:, search-ms:, file:, etc. blocked); links get a risk level and HIGH/MEDIUM ones need a confirmation (Cancel focused); local programs/scripts linked from a document are never run, only "Show in folder".
+- [X] Ctrl+Alt+7/8/9 (WYSIWYG / Instant rendering / Split view) work; heading and mode menus show the real bindings (headings are Ctrl+1..6; the menu used to advertise Alt+Ctrl+1..6, which are themes). Every bound shortcut tested.
+- [X] Top centre toolbar buttons on contrasting tiles.
+- [X] Heading menu: 1pt size step per level (14pt..9pt); the selected block's current level is highlighted; no highlight for a plain paragraph.
+- [X] Shift+click the mode button cycles WYSIWYG → Instant rendering → Split view (Ctrl+Alt+M unchanged). Shift+click H steps the heading: none → H1, Hn → Hn+1, H6 → paragraph.
+- [X] Settings "Show shortcut screen" button inverted (dark on the light theme); the shortcut screen's duplicate top-right Close is gone.
+- [ ] Network guard: the only outbound use allowed is the Claude Pro / ChatGPT Plus ($20/mo) integrations and opening clicked links in the default browser. Remote content in a document (images, iframes, scripts, embeds) is blocked by default, flagged visibly with a risk level (e.g. remote .png = low; script/iframe/executable/tracking = high), and only loads after a button press.
+- [X] Collapsed code block: always-visible down chevron (Mdaddy menu image), click the block to expand, double-click to collapse.
+- [X] Undo back to the saved text clears the red tab X (also after autosave and after retyping); undo levels default 5, set in Settings > Appearance > Editing.
+- [X] Ctrl+Shift+click a link: opens in the background (browser / default app), Mdaddy stays in front; .md links open as a tab without leaving the current document.
+- [X] F toggles full screen when not typing (F11 always); only while Mdaddy has focus.
+- [X] Remove Vditor's Zhihu / WeChat preview buttons and the "Mobile/Wechat" label; no CJK glyphs on screen.
+
+## 2026-12-21 (later)
+- [x] Toolbar buttons back to the original look (white tiles removed); the H and edit-mode drop-down menus get a solid background, border and shadow instead (they were transparent: the toolbar sits outside Vditor's root so --panel-background-color was undefined).
+- [x] Code fold control = two real buttons (up = collapse all, down = expand all, each with its own tip) and a dash indicator between them, spread over 42px inside the 53px bar (bar height unchanged).
+- [x] Shortcuts slow: mode switch 1.3s -> 0.2s main-thread (Vditor's unused undo stack diffed the whole document; disabled).
+- [x] View-mode undo (Ctrl+Z after a mode switch, Ctrl+Y redo) and a teal flash on the edit-mode button for every mode shortcut / Shift+click.
+- [x] Tabs: click a tab, then the arrow keys walk the tabs (Left/Right wrap, Up/Down by row when the bar wraps), Enter/Esc back to the editor.
+- [x] Logo: icon 10px taller (28px), wordmark smaller (60px) with a 9px gap after the icon.
+- [x] Ctrl+arrows walk the tabs from anywhere; Ctrl+Alt+arrows jump to the next/previous outline section.
+
+- [x] Ctrl+C closes tab (no selection), Ctrl+U reopens last 3 closed, Recents right-click remove + Clear history button (2026-12-22)

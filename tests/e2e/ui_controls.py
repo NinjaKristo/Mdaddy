@@ -3,6 +3,11 @@ import sys
 sys.path.insert(0, __import__("os").path.dirname(__file__))
 from cdp import App, Results
 
+def press(app, key, modifiers, code, vk=0):
+    vk = vk or {"F9": 120, "Escape": 27}.get(key, 0)
+    app.key(key, code, modifiers=modifiers, vk=vk)
+
+
 r = Results()
 app = App(port=9452)
 try:
@@ -27,12 +32,13 @@ try:
     r.check("logo mark expands sidebar", app.js("!document.getElementById('outline-panel').classList.contains('collapsed')"))
     app.js("document.getElementById('btn-brand-menu').click()")
     r.check("chevron opens the brand menu", app.js("!document.getElementById('brand-menu').hidden"))
-    r.check("brand menu contains only the four specified icon entries", app.js("(() => { const b=[...document.querySelectorAll('#brand-menu > button')]; return b.length === 4 && b.every(x => !!x.querySelector('img')); })()"))
+    r.check("brand menu has Save, Save As, the four icon entries and About", app.js("(() => { const ids=[...document.querySelectorAll('#brand-menu > button')].map(b=>b.id).join(','); return ids === 'brand-save,brand-save-as,brand-settings,brand-ai,brand-send,brand-recents-toggle,brand-about' && [...document.querySelectorAll('#brand-menu > button')].every(x => !!x.querySelector('img, svg')); })()"))
     app.js("document.getElementById('btn-brand-menu').click()")
     r.check("main-app brand is compact and left-aligned", app.js("(() => { const mark=document.getElementById('btn-brand-logo').getBoundingClientRect(), word=document.getElementById('brand-wordmark').getBoundingClientRect(), menu=document.getElementById('btn-brand-menu').getBoundingClientRect(); return mark.left <= 6 && menu.right < 180; })()"))
     r.check("format toolbar shares the top row and right-aligns with padding", app.js("(() => { const b=document.getElementById('toolbar').getBoundingClientRect(), brand=document.getElementById('brand-wrap').getBoundingClientRect(), t=document.querySelector('#toolbar .vditor-toolbar').getBoundingClientRect(); return t.left >= brand.right-1 && b.right-t.right >= 8 && t.top < b.bottom; })()"))
     r.check("word-count number is not shown in the toolbar", app.js("(() => { const c=document.querySelector('#toolbar .vditor-counter'); return !c || getComputedStyle(c).display === 'none'; })()"))
-    r.check("main logo is half-size", app.js("(() => { const m=document.querySelector('#btn-brand-logo img').getBoundingClientRect(), w=document.getElementById('brand-wordmark').getBoundingClientRect(); return m.width <= 17 && w.width <= 51; })()"))
+    # 2026-12-21: icon 28px tall (10px taller than the old 18px), wordmark 60px with >= 9px gap after the icon button
+    r.check("main logo: 18px icon, smaller spaced wordmark", app.js("(() => { const m=document.querySelector('#btn-brand-logo img').getBoundingClientRect(), b=document.getElementById('btn-brand-logo').getBoundingClientRect(), w=document.getElementById('brand-wordmark').getBoundingClientRect(); return Math.round(m.height) === 18 && Math.round(w.width) === 60 && w.left - b.right >= 9; })()"))
     r.check("toolbar wraps when available width shrinks", app.js("(() => { const b=document.getElementById('toolbar'), t=document.querySelector('#toolbar .vditor-toolbar'), old=b.style.width; b.style.width='420px'; const wraps=t.getBoundingClientRect().height > 30; b.style.width=old; return wraps; })()"))
     r.check("H, B, and i use matched glyph sizing and requested styles", app.js("(() => { const q=x=>document.querySelector(`#toolbar [data-type=\\\"${x}\\\"] .mdaddy-toolbar-glyph`); const h=q('headings'), b=q('bold'), i=q('italic'); return !!h&&!!b&&!!i&&h.getBoundingClientRect().width===b.getBoundingClientRect().width&&b.getBoundingClientRect().width===i.getBoundingClientRect().width&&getComputedStyle(h).fontWeight==='700'&&getComputedStyle(b).fontWeight==='700'&&getComputedStyle(i).fontStyle==='italic'; })()"))
     r.check("quote and task-list icons use the requested artwork", app.js("!!document.querySelector('#toolbar [data-type=quote] .mdaddy-quote-glyph') && !!document.querySelector('#toolbar [data-type=check] .mdaddy-check-glyph path')"))
@@ -51,8 +57,20 @@ try:
 
     app.js("document.getElementById('btn-reader-toggle').click()")
     r.check("Reader Mode enters full editor", app.wait("!!document.querySelector('.vditor--fullscreen')", 4))
-    app.js("document.getElementById('btn-reader-toggle').click()")
-    r.check("Reader Mode returns to editing", app.wait("!document.querySelector('.vditor--fullscreen')", 4))
+    r.check("reader mode shows its floating teal exit dot", app.js("(() => { const b=document.getElementById('reader-exit-dot'); const s=getComputedStyle(b, '::before'); return !b.hidden && s.width==='8px' && s.height==='8px' && s.backgroundColor==='rgb(31, 164, 145)'; })()"))
+    r.check("reader exit dot floats above the reader button", app.js("(() => { const d=document.getElementById('reader-exit-dot').getBoundingClientRect(), r=document.getElementById('btn-reader-toggle').getBoundingClientRect(); return Math.abs(d.left-(r.right-5))<2 && Math.abs(d.top-(r.top-5))<2 && Number(getComputedStyle(document.getElementById('reader-exit-dot')).zIndex)>90; })()"))
+    app.js("document.getElementById('reader-exit-dot').click()")
+    r.check("floating reader exit returns to editing", app.wait("!document.querySelector('.vditor--fullscreen') && document.getElementById('reader-exit-dot').hidden", 4))
+    press(app, "F9", 0, "F9")
+    r.check("F9 shortcut enters reader mode", app.wait("!!document.querySelector('.vditor--fullscreen') && !document.getElementById('reader-exit-dot').hidden", 4))
+    press(app, "F9", 0, "F9")
+    r.check("F9 shortcut exits reader mode", app.wait("!document.querySelector('.vditor--fullscreen') && document.getElementById('reader-exit-dot').hidden", 4))
+    press(app, "F9", 0, "F9")
+    app.wait("!!document.querySelector('.vditor--fullscreen')", 4)
+    press(app, "Escape", 0, "Escape")
+    r.check("Esc exits reader mode", app.wait("!document.querySelector('.vditor--fullscreen') && document.getElementById('reader-exit-dot').hidden", 4))
+    r.check("heading menu previews H1 largest, H6 smallest", app.js("(() => { const f=[1,2,3,4,5,6].map(i=>parseFloat(getComputedStyle(document.querySelector('#toolbar [data-tag=h'+i+']')).fontSize)); return f.every((v,i)=>i===0||v<f[i-1]); })()"))
+    r.check("tab bar sits right of the sidebar", app.js("(() => { const s=document.getElementById('outline-panel').getBoundingClientRect(), t=document.getElementById('tabs').getBoundingClientRect(); return s.width===0 || t.left >= s.right - 1; })()"))
 
     app.js("document.getElementById('btn-brand-menu').click(); document.getElementById('brand-settings').click()")
     r.check("Settings opens the shortcut screen section", app.wait("!!document.querySelector('#settings-modal .shortcuts-filter')", 4))

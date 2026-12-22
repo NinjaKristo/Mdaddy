@@ -9,6 +9,11 @@ if [ -z "$CARGO_BIN" ]; then
   echo "Cargo was not found on PATH." >&2
   exit 1
 fi
+PYTHON_BIN="$(command -v python.exe || command -v py.exe || true)"
+if [ -z "$PYTHON_BIN" ]; then
+  echo "Python was not found on PATH." >&2
+  exit 1
+fi
 npx tauri icon Assets/MdaddyIcon-App.svg --output src-tauri/icons
 npm run build
 (cd src-tauri && "$CARGO_BIN" build --release --bins --features tauri/custom-protocol)
@@ -23,5 +28,5 @@ echo "Release executable matches the build output."
 
 # Acceptance gate: run the actual release artifact in an isolated profile.
 # The CDP harness exits early with a clear message if another Mdaddy instance is open.
-python tests/e2e/smoke.py
-python tests/e2e/ui_controls.py
+"$PYTHON_BIN" tests/e2e/smoke.py
+"$PYTHON_BIN" tests/e2e/ui_controls.py

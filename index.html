@@ -20,20 +20,31 @@
           <img data-app-icon="chevron" alt="" />
         </button>
         <div id="brand-menu" role="menu" hidden>
+          <button id="brand-save" type="button" role="menuitem" data-cmd="file.save"><svg class="brand-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l4 4v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 1-2z"/><path d="M8 3v5h7V3M8 21v-7h8v7"/></svg><span>Save</span></button>
+          <button id="brand-save-as" type="button" role="menuitem" data-cmd="file.saveAs"><svg class="brand-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 1-2h11l4 4v4"/><path d="M8 3v5h7V3M8 21v-7h4"/><path d="m15 20 1-3 5-5 2 2-5 5z"/></svg><span>Save As&hellip;</span></button>
           <button id="brand-settings" type="button" role="menuitem"><img data-app-icon="settings" alt="" /><span>Settings</span></button>
           <button id="brand-ai" type="button" role="menuitem"><img data-app-icon="ai" alt="" /><span>AI</span></button>
           <button id="brand-send" type="button" role="menuitem" aria-expanded="false"><img data-app-icon="send" alt="" /><span>Send</span></button>
           <button id="brand-recents-toggle" type="button" role="menuitem" aria-expanded="false"><img data-app-icon="recents" alt="" /><span>Recents</span></button>
           <ul id="brand-recent-preview" aria-label="Recent files preview"></ul>
+          <button id="brand-about" type="button" role="menuitem" data-cmd="app.about"><svg class="brand-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg><span>About &amp; updates</span></button>
         </div>
         <div id="brand-send-submenu" class="brand-submenu" hidden><div id="send-menu" hidden></div></div>
         <div id="brand-recent-submenu" class="brand-submenu brand-recent-submenu" hidden>
           <ul id="brand-recent-list" aria-label="Recent files"></ul>
+          <div class="brand-recent-foot"><button id="brand-recent-clear" type="button" data-tip="Remove every file from Recents">Clear history</button></div>
         </div>
+        <div id="recent-menu" role="menu" hidden><button data-act="remove" type="button" role="menuitem">Remove from list</button></div>
       </span>
+      <div id="btn-code-fold-all" class="code-fold-pair" role="group" aria-label="Code blocks">
+        <button id="btn-code-collapse-all" type="button" data-tip="Collapse all code blocks" aria-label="Collapse all code blocks" disabled><svg viewBox="0 0 14 8" aria-hidden="true"><path d="m3 6.5 4-4 4 4"/></svg></button>
+        <span class="fold-dash" aria-hidden="true"></span>
+        <button id="btn-code-expand-all" type="button" data-tip="Expand all code blocks" aria-label="Expand all code blocks" disabled><svg viewBox="0 0 14 8" aria-hidden="true"><path d="m3 1.5 4 4 4-4"/></svg></button>
+      </div>
     </div>
+    <button id="reader-exit-dot" type="button" data-cmd="view.reader" data-tip="Exit reader mode" aria-label="Exit reader mode" hidden></button>
     <div id="text-color-controls" hidden>
-      <button id="btn-reader-toggle" type="button" title="Reader mode" aria-label="Reader mode">
+      <button id="btn-reader-toggle" type="button" data-cmd="view.reader" title="Reader mode" aria-label="Reader mode">
         <img data-app-icon="readerMode" alt="" />
       </button>
       <button id="btn-toolbar-find" type="button" data-cmd="edit.find" data-tip="Find & replace" aria-label="Find & replace">
@@ -73,7 +84,6 @@
       <button id="btn-print" type="button">Print</button>
       <button id="btn-mode" type="button">Switch edit mode</button>
     </div>
-    <div id="tabs"></div>
     <div id="read-progress" aria-hidden="true"></div>
     <div id="main">
       <aside id="outline-panel">
@@ -105,6 +115,8 @@
           <ul id="recent-list"></ul>
         </div>
       </aside>
+      <div id="editor-col">
+      <div id="tabs" tabindex="-1" aria-label="Open documents (arrow keys switch tabs)"></div>
       <main id="editor-wrap">
         <div id="editor"></div>
         <div id="find-bar" hidden>
@@ -146,6 +158,7 @@
         <div id="big-load" hidden>Loading a large file…</div>
         <div id="empty-state" hidden><div class="empty-hint" id="empty-hint">Click "Open" above, or drag a .md file into the window to start editing</div></div>
       </main>
+      </div>
     </div>
     <footer id="status-bar">
       <button id="sb-side" type="button" data-cmd="view.sidebar" data-tip="Show / hide sidebar">◫</button>
@@ -173,6 +186,21 @@
           <button id="cc-save" type="button">Save and close</button>
           <button id="cc-discard" type="button">Close without saving</button>
           <button id="cc-cancel" type="button">Cancel</button>
+        </div>
+      </div>
+    </div>
+    <div id="about-modal" class="modal-mask" hidden>
+      <div class="modal about-modal" role="dialog" aria-labelledby="about-title">
+        <img class="about-logo" data-app-icon="logoMark" alt="" />
+        <div id="about-title" class="about-title">Mdaddy <span id="about-version">v0.6.0</span></div>
+        <div class="about-desc">Lightweight Markdown editor. Single portable exe, no telemetry.</div>
+        <div class="about-links">
+          <button id="about-github" type="button" class="about-link">github.com/NinjaKristo/Mdaddy</button>
+        </div>
+        <div class="about-update">Updates are published on GitHub Releases. Mdaddy never checks in the background; the button below opens the latest release in your browser so you can compare it with your version.</div>
+        <div class="modal-btns">
+          <button id="about-check" type="button">Check for updates</button>
+          <button id="about-close" type="button">Close</button>
         </div>
       </div>
     </div>
@@ -211,15 +239,20 @@
         <div class="cmdk-foot" id="cmdk-foot">↑↓ Select · Enter Run · Esc Close</div>
       </div>
     </div>
-    <div id="tab-menu" hidden>
+    <div id="tab-menu" hidden role="menu">
+      <button data-act="save" type="button" role="menuitem"><span class="tm-label">Save</span><kbd data-key-for="file.save"></kbd></button>
+      <button data-act="save-as" type="button" role="menuitem"><span class="tm-label">Save As&hellip;</span><kbd data-key-for="file.saveAs"></kbd></button>
+      <div class="tm-sep" role="separator"></div>
+      <button data-act="close" type="button" role="menuitem"><span class="tm-label">Close</span><kbd data-key-for="file.close"></kbd></button>
+      <button data-act="close-selected" type="button" role="menuitem" hidden><span class="tm-label">Close selected</span></button>
       <div id="tab-close-actions">
-        <button data-act="close-left" type="button" aria-label="Close tabs to the left" title="Close tabs to the left"></button>
-        <button data-act="close-all" type="button" aria-label="Close all tabs" title="Close all tabs"></button>
-        <button data-act="close-right" type="button" aria-label="Close tabs to the right" title="Close tabs to the right"></button>
-        <img data-app-icon="fileClose" alt="" />
+        <button data-act="close-others" type="button" role="menuitem"><span class="tm-label">Close others</span></button>
+        <button data-act="close-left" type="button" role="menuitem"><span class="tm-label">Close tabs to the left</span></button>
+        <button data-act="close-right" type="button" role="menuitem"><span class="tm-label">Close tabs to the right</span></button>
+        <button data-act="close-all" type="button" role="menuitem"><span class="tm-label">Close all</span></button>
       </div>
-      <button data-act="close-selected" type="button" hidden>Close selected</button>
-      <button data-act="revert" type="button">Revert to saved</button>
+      <div class="tm-sep" role="separator"></div>
+      <button data-act="revert" type="button" role="menuitem"><span class="tm-label">Revert to saved</span></button>
     </div>
     <div id="ftree-menu" hidden>
       <button data-act="open" type="button">Open</button>

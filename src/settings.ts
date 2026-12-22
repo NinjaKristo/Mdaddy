@@ -30,6 +30,7 @@ export const PREF = {
   favorites: "mdaddy-favorites-v1",
   toolbarSize: "mdaddy-toolbar-size",
   headingDragSpeed: "mdaddy-heading-drag-speed",
+  undoSteps: "mdaddy-undo-steps",
   pageMargin: "mdaddy-page-margin",
   sidebarWidth: "mded-outline-w-v2",
   imageDir: "mdaddy-image-dir",
@@ -136,6 +137,12 @@ export function headingDragSpeed(): number {
   const n = parseInt(ctx.prefGet(PREF.headingDragSpeed) || "", 10);
   return isNaN(n) ? 360 : Math.min(900, Math.max(100, n));
 }
+/** Undo levels kept per document (each level = one editing burst). Default 5, adjustable in Settings > Appearance > Editing. */
+export const DEFAULT_UNDO_STEPS = 5;
+export function undoSteps(): number {
+  const n = parseInt(ctx?.prefGet(PREF.undoSteps) || "", 10);
+  return isNaN(n) ? DEFAULT_UNDO_STEPS : Math.min(200, Math.max(1, n));
+}
 export function sidebarWidth(): number {
   const n = parseInt(ctx.prefGet(PREF.sidebarWidth) || "", 10);
   return isNaN(n) ? DEFAULT_SIDEBAR_WIDTH : n;
@@ -192,12 +199,11 @@ export function showShortcutScreen(force = false): void {
   const openSettings = h("button", { type: "button", text: "Settings" });
   const modal = h("div", { id: "shortcut-screen", class: "modal-mask", role: "dialog", "aria-modal": "true", "aria-label": "Keyboard shortcuts" },
     h("div", { class: "modal shortcut-screen-modal" },
-      h("div", { class: "shortcut-screen-head" }, brand, h("h2", { text: "Shortcuts" }), close),
+      h("div", { class: "shortcut-screen-head" }, brand, h("h2", { text: "Shortcuts" })), // single Close, in the footer
       h("div", { class: "shortcut-screen-body" }, shortcutKeys()),
-      h("div", { class: "modal-btns shortcut-screen-foot" }, openSettings, h("span", { class: "grow" }), close.cloneNode(true))));
+      h("div", { class: "modal-btns shortcut-screen-foot" }, openSettings, h("span", { class: "grow" }), close)));
   const shut = () => modal.remove();
   close.addEventListener("click", shut);
-  modal.querySelector(".shortcut-screen-foot .shortcut-screen-close")?.addEventListener("click", shut);
   openSettings.addEventListener("click", () => { shut(); openSettingsDialog("shortcuts"); });
   modal.addEventListener("pointerdown", (e) => { if (e.target === modal) shut(); });
   modal.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); shut(); } });
@@ -285,7 +291,7 @@ function sectionFavorites(): HTMLElement {
 
 function sectionShortcuts(): HTMLElement {
   const box = h("div");
-  const show = h("button", { type: "button", text: "Show shortcut screen" });
+  const show = h("button", { type: "button", class: "cta-invert", text: "Show shortcut screen" }); // inverted colours = call to action
   show.addEventListener("click", () => { closeSettings(); showShortcutScreen(true); });
   const hide = h("input", { type: "checkbox" }) as HTMLInputElement;
   hide.checked = ctx.prefGet(PREF.welcomeHide) !== "1";
@@ -411,6 +417,8 @@ function slider(label: string, min: number, max: number, val: number, unit: stri
 function sectionAppearance(): HTMLElement {
   const box = h("div", {});
   box.append(
+    h("h3", { text: "Editing" }),
+    slider("Undo steps kept per document", 1, 200, undoSteps(), "", (v) => ctx.prefSet(PREF.undoSteps, String(v))),
     h("h3", { text: "Toolbar" }),
     slider("Icon size", 10, 24, toolbarSize(), "px", (v) => { ctx.prefSet(PREF.toolbarSize, String(v)); ctx.applyToolbarSize(v); }),
     slider("Writing page side margins", 24, 180, pageMargin(), "px", (v) => {

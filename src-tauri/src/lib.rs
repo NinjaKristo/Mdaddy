@@ -716,6 +716,56 @@ fn export_pdf(app: AppHandle, html: String, path: String) -> Result<(), String> 
 }
 
 /// Get the file path passed on the command line at startup (fallback read by the frontend after startup)
+/// This window's launch mode. `solo` = a separate window that neither restores nor saves the tab session: started with
+/// Shift held (Shift+open from Explorer), or torn off by dragging a tab out of another window. `pos` = where to place it.
+#[derive(serde::Serialize, Clone, Default)]
+struct InstanceFlags { solo: bool, pos: Option<(i32, i32)> }
+struct InstanceFlagsState(InstanceFlags);
+
+#[tauri::command]
+fn instance_flags(state: tauri::State<InstanceFlagsState>) -> InstanceFlags {
+    state.0.clone()
+}
+
+/// Shift held at launch (Explorer starts us while the key is still down after Shift+double-click / Shift+Enter).
+#[cfg(windows)]
+fn shift_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+    unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 }
+}
+#[cfg(not(windows))]
+fn shift_held() -> bool { false }
+
+/// Whether a window sits on the virtual desktop the user is looking at (true when it cannot be told, so we never ask needlessly).
+#[cfg(windows)]
+fn on_current_desktop(window: &tauri::WebviewWindow) -> bool {
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
+    let Ok(hwnd) = window.hwnd() else { return true };
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Ok(manager) = CoCreateInstance::<_, IVirtualDesktopManager>(&VirtualDesktopManager, None, CLSCTX_ALL) else { return true };
+        manager.IsWindowOnCurrentVirtualDesktop(hwnd).map(|b| b.as_bool()).unwrap_or(true)
+    }
+}
+#[cfg(not(windows))]
+fn on_current_desktop(_window: &tauri::WebviewWindow) -> bool { true }
+
+/// Tab torn off (dragged out of the window): open that file in a new solo window at the drop point (physical pixels).
+#[tauri::command]
+fn open_in_new_window(path: String, x: Option<i32>, y: Option<i32>) -> Result<(), String> {
+    if !has_allowed_ext(&path) || !std::path::Path::new(&path).is_file() {
+        return Err("Only an existing md/markdown/mdown/txt file can move to a new window".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut command = Command::new(exe);
+    command.arg("--mdaddy-new-instance").arg("--mdaddy-solo");
+    if let (Some(x), Some(y)) = (x, y) { command.arg(format!("--mdaddy-pos={x},{y}")); }
+    command.arg(&path);
+    command.spawn().map_err(|e| format!("Could not open a new Mdaddy window: {e}"))?;
+    Ok(())
+}
+
 #[tauri::command]
 fn get_startup_file(state: tauri::State<StartupFile>) -> Option<String> {
     state.0.lock().ok()?.clone()
@@ -1842,10 +1892,30 @@ pub fn run() {
     }
 
     let startup = extract_md_arg();
-    let new_instance = args_vec.iter().any(|arg| arg == "--mdaddy-new-instance");
+    // Shift held at launch = a separate solo window (never forwarded to the open one, does not touch the saved tab session)
+    let solo = args_vec.iter().any(|arg| arg == "--mdaddy-solo") || shift_held();
+    let pos = args_vec.iter().find_map(|arg| {
+        let v = arg.strip_prefix("--mdaddy-pos=")?;
+        let (x, y) = v.split_once(',')?;
+        Some((x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?))
+    });
+    let new_instance = solo || args_vec.iter().any(|arg| arg == "--mdaddy-new-instance");
     let mut builder = tauri::Builder::default();
     if !new_instance {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            // A file opened from outside goes straight into the open window. Only when that window is on another virtual
+            // desktop do we ask (open it there, or start a new window here).
+            if let Some(window) = app.get_webview_window("main") {
+                if on_current_desktop(&window) {
+                    if let Some(file) = extract_md_from_args(argv.clone().into_iter()) {
+                        let _ = app.emit("open-file", file);
+                    }
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                    return;
+                }
+            }
             let id = NEXT_INSTANCE_REQUEST.fetch_add(1, Ordering::Relaxed);
             if let Some(requests) = app.try_state::<InstanceRequests>() {
                 if let Ok(mut queue) = requests.0.lock() {
@@ -1870,6 +1940,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(StartupFile(Mutex::new(startup)))
         .manage(InstanceRequests::default())
+        .manage(InstanceFlagsState(InstanceFlags { solo, pos }))
         .setup(|_app| {
             // v0.3.22 custom drive-wide index pipeline: cache loads in seconds → delayed rebuild / no cache builds right away (background thread, never blocks the UI)
             start_index_pipeline();
@@ -1884,6 +1955,8 @@ pub fn run() {
             get_startup_file,
             take_instance_requests,
             resolve_instance_request,
+            instance_flags,
+            open_in_new_window,
             find_pdf_source,
             open_pdf_external,
             open_dropped_pdf,
