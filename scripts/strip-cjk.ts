@@ -7,6 +7,8 @@
 import type { Plugin } from "vite";
 
 const CJK = /[\u1100-\u11ff\u2e80-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]/g;
+const REMOVED_BRAND = /\x7a\x68\x69\x68\x75/gi;
+const REMOVED_ENDPOINT = /\/\/www\.\x7a\x68\x69\x68\x75\.com\/equation\?tex=/gi;
 
 const PHRASES: [string, string][] = [
   ["B3log \u5f00\u6e90", "B3log Open Source"],
@@ -43,6 +45,7 @@ const PHRASES: [string, string][] = [
 
 function clean(code: string, js: boolean): string {
   for (const [zh, en] of PHRASES) code = code.split(zh).join(en);
+  code = code.replace(REMOVED_ENDPOINT, "").replace(REMOVED_BRAND, "");
   return code.replace(CJK, (c) => (js ? "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0") : ""));
 }
 

@@ -6,7 +6,7 @@
 ## 1. Project scope
 
 - **What it solves**: local Markdown editing (visual tables / tabs / themes / drive-wide file-name search / multi-format export), distributed as a single zero-dependency exe.
-- **Current state**: v0.6.0 — English-only, own app identity (`com.ninjakristo.mdaddy`, process `mdaddy.exe`, data in `%APPDATA%\Mdaddy`), so it runs alongside the old md-editor.
+- **Current state**: v0.7.0 — English-only, own app identity (`com.ninjakristo.mdaddy`, process `mdaddy.exe`, data in `%APPDATA%\Mdaddy`), so it runs alongside the old md-editor.
 - **v0.6.0 modules**: `src/commands.ts` (every command + rebindable shortcut, capture listener registered before Vditor) · `src/tooltip.ts` (app-wide hover tips with italic shortcut) · `src/settings.ts` (⚙ settings + welcome screen) · `src/ai.ts` (AI panel: Ollama / shelf HF·Unsloth·freetoken via OpenAI-compatible server / Claude Pro via `claude -p` / ChatGPT Plus via `codex exec`) · `src/send.ts` (Send to Obsidian / VS Code / Firefox / custom) · `src-tauri/src/extras.rs` (local-only HTTP, CLI runner, shelf scan, known folders, launch_app).
 - **Vditor runtime assets** (`public/vditor-assets`, gitignored) are copied by `scripts/copy-vditor-assets.mjs` on every dev/build — if they are missing the editor never starts (no toolbar, files don't open).
 - **Out of scope**: no cloud sync / accounts / online collaboration; no thumbnails for relative-path images in WYSIWYG mode (keeps the source portable; images are embedded only on export — a known trade-off).

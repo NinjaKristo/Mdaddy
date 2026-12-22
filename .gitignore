@@ -33,3 +33,14 @@ dist-portable/
 
 # Release builds
 release/
+
+# Local clutter
+desktop.ini
+__pycache__/
+*.pyc
+tmp/
+.graymatter/
+LINKS/
+apps/
+EXPORT MD FF extention/
+.kilo/

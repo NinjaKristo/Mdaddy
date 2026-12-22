@@ -3,37 +3,48 @@
 </p>
 
 <p align="center">
-  A focused Markdown editor for Windows, with visual editing and direct access to the source.
+  A fast, portable Markdown editor for Windows.
 </p>
+
+## What makes it different
+
+- **One portable exe.** No installer. No telemetry.
+- **Three views.** Visual, instant rendering, or split source.
+- **Tabs that keep up.** They wrap into rows, tear off into new windows, and work from the keyboard.
+- **Safe links.** Risky links are flagged. A document can never launch a program.
+- **Drop browser tabs in.** They become a list of titled links.
+- **Fold code blocks.** One at a time, or all at once.
+- **AI with what you already pay for.** Claude Pro, ChatGPT Plus, or local Ollama.
+- **Export anywhere.** PDF, HTML, Word, or long PNG.
 
 <p align="center">
-  <img src="docs/screenshots/main.png" alt="Mdaddy editor showing its outline, formatting toolbar, and document view" width="100%">
+  <img src="docs/screenshots/main.png" alt="Mdaddy editor" width="100%">
 </p>
-
-## Features
-
-- Edit Markdown in a visual editor or switch to raw-by-line mode with <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>.
-- Navigate long documents with the outline and open several files in tabs.
-- Browse folders, search for Markdown files, and keep favorite folders close at hand.
-- Paste images and choose how to store them, then resize them in the editor.
-- Choose a light, dark, eye-care, or warm-paper appearance.
-- Use keyboard shortcuts, undo, and export tools while keeping your Markdown files on your computer.
 
 ## Download
 
-Check the [GitHub Releases](https://github.com/NinjaKristo/Mdaddy/releases) page for Windows builds. The application is distributed as a standalone `Mdaddy.exe`.
+Get `Mdaddy.exe` from [Releases](https://github.com/NinjaKristo/Mdaddy/releases). Run it. That's it.
 
-## Build from source
+Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> for every command. All shortcuts can be changed in Settings.
 
-Requirements: Windows 10 or 11, Node.js, Rust, and the Microsoft C++ Build Tools required by Tauri.
+## Build
 
-```powershell
+Windows 10/11, Node.js, Rust, and Git Bash.
+
+```bash
 npm install
-npm run tauri build
+bash scripts/build-release.sh
 ```
 
-The packaged Windows executable is produced under `src-tauri/target/release/`. The project build workflow can also update `release/Mdaddy.exe` for local testing.
+The exe lands in `release/Mdaddy.exe`.
+
+## For contributors and AI agents
+
+- [AGENTS.md](AGENTS.md): working rules
+- [CLAUDE.md](CLAUDE.md): architecture, risky areas, shortcut map
+- [tests/TEST-PLAN.md](tests/TEST-PLAN.md): how to test
+- [docs/UI-BUTTONS.md](docs/UI-BUTTONS.md): controls and artwork
 
 ## License
 
-Mdaddy is distributed under the MIT License. See [LICENSE](LICENSE) for the license and copyright notice.
+MIT. See [LICENSE](LICENSE).
