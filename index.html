@@ -122,7 +122,8 @@
         <div id="find-bar" hidden>
           <div class="find-row">
             <input id="find-input" type="text" placeholder="Find…" autocomplete="off" spellcheck="false" />
-            <button id="find-re" type="button" title="Regex mode: . * + ? ( ) [ ] metacharacters active (case-insensitive); $1 group references in replace">.*</button>
+            <button id="find-re" type="button" title="Regex mode: . * + ? ( ) [ ] metacharacters active; $1 group references in replace">.*</button>
+            <button id="find-replace-toggle" type="button" data-tip="Find &amp; Replace" data-cmd="edit.replace" aria-label="Find &amp; Replace" aria-expanded="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5.5h9l-2.5-2.5M13.5 10.5h-9l2.5 2.5"/></svg></button>
             <span id="find-count" class="find-count">0/0</span>
             <button id="find-prev" type="button" title="Previous (Shift+Enter)">↑</button>
             <button id="find-next" type="button" title="Next (Enter)">↓</button>
@@ -130,8 +131,10 @@
           </div>
           <div class="find-row" id="replace-row" hidden>
             <input id="replace-input" type="text" placeholder="Replace with…" autocomplete="off" spellcheck="false" />
-            <button id="replace-one" type="button">Replace</button>
-            <button id="replace-all" type="button">Replace all</button>
+            <button id="find-case" type="button" class="find-opt" data-tip="Match case" aria-pressed="false">Aa</button>
+            <button id="find-word" type="button" class="find-opt" data-tip="Whole word" aria-pressed="false"><u>ab</u></button>
+            <button id="replace-one" type="button" data-tip="Replace this match and go to the next">Replace</button>
+            <button id="replace-all" type="button" data-tip="Replace every match (one undo step)">Replace all</button>
           </div>
         </div>
         <div id="zoom-bar" title="Zoom: Ctrl+wheel, Ctrl+0 to reset (50%–200%)">
@@ -171,7 +174,7 @@
       <button id="sb-theme" type="button" data-cmd="view.themeCycle" data-tip="Switch theme"></button>
       <span id="encoding-badge" class="sb-seg"></span>
       <button id="sb-zoom" type="button" title="Zoom: click to reset 100%">100%</button>
-      <span id="app-version" title="App version">v0.7.0</span>
+      <span id="app-version" title="App version">v0.7.1</span>
     </footer>
     <div id="theme-menu" hidden>
       <button data-theme="light" type="button"></button>
@@ -192,7 +195,7 @@
     <div id="about-modal" class="modal-mask" hidden>
       <div class="modal about-modal" role="dialog" aria-labelledby="about-title">
         <img class="about-logo" data-app-icon="logoMark" alt="" />
-        <div id="about-title" class="about-title">Mdaddy <span id="about-version">v0.7.0</span></div>
+        <div id="about-title" class="about-title">Mdaddy <span id="about-version">v0.7.1</span></div>
         <div class="about-desc">Lightweight Markdown editor. Single portable exe, no telemetry.</div>
         <div class="about-links">
           <button id="about-github" type="button" class="about-link">github.com/NinjaKristo/Mdaddy</button>

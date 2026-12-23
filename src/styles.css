@@ -1086,10 +1086,17 @@ html[data-theme="paper"] #toolbar .vditor-toolbar { --panel-background-color: #f
 #find-bar {
   /* top must clear the Vditor toolbar (35px): 6px used to sit over the toolbar's right end "fullscreen / switch edit mode" */
   position: absolute; top: 44px; right: 14px; z-index: 2000000;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 4px;
+}
+/* the find bar and the Find & Replace pop-out under it are two matching floating boxes */
+#find-bar > .find-row {
   background: var(--bg-surface); border: 1px solid var(--border2); border-radius: var(--r-sm);
   box-shadow: var(--shadow); padding: 6px 8px;
-  display: flex; flex-direction: column; gap: 6px;
 }
+#find-replace-toggle { display: inline-flex; align-items: center; justify-content: center; padding: 2px 5px; }
+#find-replace-toggle svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+#find-replace-toggle.active, .find-opt.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.find-opt { font-weight: 600; padding: 2px 6px !important; }
 .find-row { display: flex; align-items: center; gap: 5px; }
 #find-input, #replace-input {
   width: 200px; padding: 3px 8px; font-size: 12.5px;
@@ -1340,10 +1347,13 @@ kbd {
 .shortcut-screen-body { overflow: auto; padding: 18px 28px 16px; }
 .wk-cols { columns: 4; column-gap: 32px; font-size: 13px; }
 .wk-head {
-  font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--text3);
+  font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--shortcut-teal, #1fa491);
   padding: 12px 0 4px; break-after: avoid; break-inside: avoid;
 }
 .wk-cols > .wk-head:first-child { padding-top: 0; }
+/* shortcut screen titles are always teal (2026-12-22), a lighter teal on dark for contrast */
+.shortcut-screen-head h2 { color: var(--shortcut-teal, #1fa491); }
+html[data-theme="dark"] { --shortcut-teal: #3cc7b0; }
 .wk-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   min-height: 26px; padding: 2px 0; border-bottom: 1px solid var(--border4); break-inside: avoid;

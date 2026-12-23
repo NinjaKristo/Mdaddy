@@ -61,3 +61,4 @@
 - [x] Ctrl+arrows walk the tabs from anywhere; Ctrl+Alt+arrows jump to the next/previous outline section.
 
 - [x] Ctrl+C closes tab (no selection), Ctrl+U reopens last 3 closed, Recents right-click remove + Clear history button (2026-12-22)
+- [x] Find & Replace button + pop-out with Match case / Whole word (2026-12-22)

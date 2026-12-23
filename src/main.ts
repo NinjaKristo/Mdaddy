@@ -5452,15 +5452,22 @@ let findIndex = -1;
 // (consistent with literal behaviour), metacharacters active, replace supports $1 references. An invalid regex counts as 0 hits and is flagged in the count area.
 let findRegexOn = false;
 
-function buildFindRegex(query: string): RegExp | null {
-  try { return new RegExp(query, "gi"); } catch { return null; }
+let findCaseOn = false; // Match case (Find & Replace options)
+let findWordOn = false; // Whole word
+/** The one search pattern used by find, replace and replace all: regex or escaped literal, plus the case / whole-word options. */
+function buildFindRegex(query: string, global = true): RegExp | null {
+  const body = findRegexOn ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const flags = (global ? "g" : "") + (findCaseOn ? "" : "i");
+  // whole word: Unicode letter/digit boundaries; a user regex that is not valid in Unicode mode (e.g. "\-") falls back to \b
+  try { return new RegExp(findWordOn ? `(?<![\\p{L}\\p{N}_])(?:${body})(?![\\p{L}\\p{N}_])` : body, flags + "u"); } catch { /* fall through */ }
+  try { return new RegExp(findWordOn ? `\\b(?:${body})\\b` : body, flags); } catch { return null; }
 }
 
 function scanMatches(query: string): FindMatch[] {
   const out: FindMatch[] = [];
   const root = document.querySelector(".vditor-wysiwyg pre.vditor-reset, .vditor-ir pre.vditor-reset");
   if (!root || !query) return out;
-  const re = findRegexOn ? buildFindRegex(query) : null;
+  const re = buildFindRegex(query);
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode: (n) => {
       const p = n.parentElement;
@@ -5471,22 +5478,12 @@ function scanMatches(query: string): FindMatch[] {
   let n: Node | null;
   while ((n = walker.nextNode())) {
     const t = n as Text;
-    if (findRegexOn) {
-      if (!re) break; // invalid regex: empty result
-      re.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(t.data)) !== null) {
-        if (m[0].length === 0) { re.lastIndex++; continue; } // empty match (e.g. a*) prevents an infinite loop
-        out.push({ node: t, start: m.index, end: m.index + m[0].length });
-      }
-    } else {
-      const hay = t.data.toLowerCase();
-      const q = query.toLowerCase();
-      let i = hay.indexOf(q);
-      while (i !== -1) {
-        out.push({ node: t, start: i, end: i + q.length });
-        i = hay.indexOf(q, i + q.length);
-      }
+    if (!re) break; // invalid regex: empty result
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(t.data)) !== null) {
+      if (m[0].length === 0) { re.lastIndex++; continue; } // empty match (e.g. a*) prevents an infinite loop
+      out.push({ node: t, start: m.index, end: m.index + m[0].length });
     }
   }
   return out;
@@ -5536,14 +5533,14 @@ function refreshFind(resetIndex: boolean) {
   renderFindOverlay();
   // flag an invalid regex explicitly (0/0 being indistinguishable from "not found" would mislead debugging)
   const cnt = document.getElementById("find-count");
-  if (cnt && findRegexOn && q && !buildFindRegex(q)) cnt.textContent = "Invalid";
+  if (cnt && q && !buildFindRegex(q)) cnt.textContent = "Invalid";
 }
 
 function openFind(withReplace: boolean) {
   const bar = document.getElementById("find-bar")!;
   const wasOpen = !bar.hidden; // v0.3.12: when the bar is already open (e.g. Ctrl+F then Ctrl+H to expand the replace row)
   bar.hidden = false;          // don't prefill from the selection — otherwise a leftover editor selection would overwrite the find term the user typed
-  if (withReplace) document.getElementById("replace-row")!.hidden = false;
+  if (withReplace) setReplaceOpen(true);
   const inp = document.getElementById("find-input") as HTMLInputElement;
   // prefill with the selected text (≤200 characters); without a selection keep the last keyword
   const selText = wasOpen ? "" : (getSelection()?.toString() ?? "");
@@ -5555,11 +5552,20 @@ function openFind(withReplace: boolean) {
   inp.select();
 }
 
+/** Show / hide the Find & Replace pop-out under the find bar (button next to the regex toggle, or Ctrl+H). */
+function setReplaceOpen(open: boolean): void {
+  const row = document.getElementById("replace-row");
+  if (row) row.hidden = !open;
+  const btn = document.getElementById("find-replace-toggle");
+  btn?.classList.toggle("active", open);
+  btn?.setAttribute("aria-expanded", String(open));
+}
+
 function closeFind() {
   const bar = document.getElementById("find-bar");
   if (!bar || bar.hidden) return;
   bar.hidden = true;
-  document.getElementById("replace-row")!.hidden = true;
+  setReplaceOpen(false);
   findMatches = [];
   findIndex = -1;
   document.getElementById("find-overlay")!.innerHTML = "";
@@ -5578,7 +5584,8 @@ function replaceCurrent() {
   if (findRegexOn) {
     const q = (document.getElementById("find-input") as HTMLInputElement).value;
     const hit = m.node.data.slice(m.start, m.end);
-    try { rep = hit.replace(new RegExp(q, "i"), repRaw); } catch { /* invalid regex treated literally */ }
+    const one = buildFindRegex(q, false);
+    if (one) rep = hit.replace(one, repRaw);
   }
   const root = document.querySelector(".vditor-wysiwyg pre.vditor-reset, .vditor-ir pre.vditor-reset") as HTMLElement | null;
   try {
@@ -5615,13 +5622,10 @@ function replaceAllMatches() {
   const repRaw = (document.getElementById("replace-input") as HTMLInputElement).value;
   const src = mdValue();
   let out: string;
-  if (findRegexOn) {
-    let re: RegExp | null = null;
-    try { re = new RegExp(q, "gi"); } catch { return; } // invalid regex: do nothing (find-count already shows "Invalid")
-    out = src.replace(re, repRaw);
-  } else {
-    out = src.split(q).join(repRaw);
-  }
+  // same pattern as the highlight (case / whole word); literal mode never expands $ in the replacement
+  const re = buildFindRegex(q);
+  if (!re) return; // invalid regex: do nothing (find-count already shows "Invalid")
+  out = findRegexOn ? src.replace(re, repRaw) : src.replace(re, () => repRaw);
   if (out === src) { refreshFind(true); return; } // 0 hits
   // v0.3.21 note for the custom undo stack era: historically replace all relied on "setValue without the second argument = Vditor's built-in stack not cleared" for
   // a one-step Ctrl+Z (finalised in v0.3.14); once the custom stack took over the keyboard Vditor's undo is unreachable, so without recording a step explicitly
@@ -5677,7 +5681,23 @@ function bindFindBar() {
   // overlay flash, IME state change) eats the event without any error — users reported "clicking ✕ does nothing" twice.
   // pointerdown fires on press; closeFind is idempotent (returns directly if bar.hidden), a following click re-entering is harmless.
   document.getElementById("find-close")!.addEventListener("pointerdown", (e) => { e.preventDefault(); closeFind(); });
-  // the ⇄ "expand/collapse replace" button was removed at the user's request: the replace row is controlled only by Ctrl+H
+  // Find & Replace toggle (2026-12-22, user request: unlabelled button next to the regex toggle, opens the replace pop-out)
+  document.getElementById("find-replace-toggle")!.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    const open = !!document.getElementById("replace-row")?.hidden;
+    setReplaceOpen(open);
+    (document.getElementById(open ? "replace-input" : "find-input") as HTMLInputElement).focus();
+  });
+  const optToggle = (id: string, flip: () => boolean) => document.getElementById(id)!.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    const on = flip();
+    const b = e.currentTarget as HTMLElement;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
+    refreshFind(true);
+  });
+  optToggle("find-case", () => (findCaseOn = !findCaseOn));
+  optToggle("find-word", () => (findWordOn = !findWordOn));
   onDown("replace-one", replaceCurrent);
   onDown("replace-all", () => {
     if (findMatches.length > 500 && !confirm(t("replaceManyConfirm"))) return;

@@ -1,6 +1,6 @@
 [package]
 name = "mdaddy"
-version = "0.7.0"
+version = "0.7.1"
 description = "Mdaddy - simple Markdown editor"
 authors = ["frandy820"]
 edition = "2021"
